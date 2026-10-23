@@ -130,7 +130,7 @@ export class FeishuReplyHandle implements ReplyHandle {
       this.closedCardId = cardId
     }
     // 状态重置：已完整展示的段计入 closedSegCount；尾段未打完部分经 carry 在新卡续打（abandon 同款回卷，reshowTail=false）。
-    // 无尾段（无卡/已拆卡）时保留既有 carry：连续 breakCard（多个问答先后 settle）不得回退续写基准，否则下次 flush 会重播已显示段。
+    // 无尾段（无卡/已拆卡）时保留既有 carry：连续 breakCard（多个问答/审批先后 present 前打断）不得回退续写基准，否则下次 flush 会重播已显示段。
     this.state = {
       ...initialStreamState(),
       closedSegCount: tail !== undefined ? tail.segIndex : this.state.closedSegCount,

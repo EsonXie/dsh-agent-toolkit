@@ -50,9 +50,10 @@ export function stripImages(text: string): string {
   return text.replace(IMAGE_REF, (_match: string, alt: string) => alt)
 }
 
-/** 段序列净化：text 与 process 段同规则（reasoning 也可能复述图片语法）。 */
+/** 段序列净化：只重写 content（text/process/tools 同规则，reasoning 与工具输出也可能复述图片语法），
+ *  kind 与 title 等其余字段原样透传（split 模式的面板标题由建段时定死，不得在此丢失）。 */
 export function sanitizeSegments(segments: readonly TurnSegment[], lookup: ImageLookup): TurnSegment[] {
-  return segments.map((s) => ({ kind: s.kind, content: sanitizeText(s.content, lookup) }))
+  return segments.map((s) => ({ ...s, content: sanitizeText(s.content, lookup) }))
 }
 
 /** 飞书图片上传大小上限（平台限制 10MB）。 */

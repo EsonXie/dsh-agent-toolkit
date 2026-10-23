@@ -61,6 +61,17 @@ describe('sanitizeSegments', () => {
       { kind: 'process', content: '想 ![b](img_v3_ok)' },
     ])
   })
+
+  test('保留 kind 与 title（split 模式面板标题不丢）', () => {
+    const out = sanitizeSegments([
+      { kind: 'tools', content: '🔧 **shell** — {}', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: '想 ![b](2.png)', title: '步骤 1 · 思考' },
+    ], ready)
+    expect(out).toEqual([
+      { kind: 'tools', content: '🔧 **shell** — {}', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: '想 ![b](img_v3_ok)', title: '步骤 1 · 思考' },
+    ])
+  })
 })
 
 describe('stripImages', () => {

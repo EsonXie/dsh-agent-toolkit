@@ -244,6 +244,12 @@ describe('Config 默认值', () => {
     expect(config.feishu.toolResultMaxChars).toBe(50)
   })
 
+  test('feishu.toolResultMaxChars 下界 1：0/负数拒绝', () => {
+    expect(() => Config({ feishu: { toolResultMaxChars: 0 } })).toThrow()
+    expect(() => Config({ feishu: { toolResultMaxChars: -5 } })).toThrow()
+    expect(Config({ feishu: { toolResultMaxChars: 1 } }).feishu.toolResultMaxChars).toBe(1)
+  })
+
   test('feishu 调试日志三键：默认开启、默认目录为空（解析到 ~/.dsh/logs/feishu-debug）、默认保留 7 天', () => {
     const parsed = Config({}) as { feishu: { debugLog: boolean; debugLogDir: string; debugLogRetentionDays: number } }
     expect(parsed.feishu.debugLog).toBe(true)

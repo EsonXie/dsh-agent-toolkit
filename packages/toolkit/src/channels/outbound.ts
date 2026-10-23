@@ -246,7 +246,8 @@ export class Outbound {
       const callId = message?.source?.callId
       const name = (typeof callId === 'string' ? turn.toolNames?.get(callId) : undefined) ?? '工具'
       const reason = (event.data.error as { reason?: unknown } | undefined)?.reason
-      const text = textOf(message?.content ?? []) || (typeof reason === 'string' ? reason : '')
+      // 摘要压成单行：结果正文可能多行/带标题与表格语法，换行会破坏「　└ …」行的缩进与 markdown 结构。
+      const text = (textOf(message?.content ?? []) || (typeof reason === 'string' ? reason : '')).replace(/\s+/g, ' ').trim()
       const isError = message?.isError === true
       const summary = text === ''
         ? (isError ? '执行失败' : '执行完成')

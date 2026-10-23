@@ -124,8 +124,8 @@ export const Config: z<unknown, Config> = z.object({
     processPanelMode: z.string().default('mixed'),
     /** 是否消费工具结果行（false = 退回只显调用行）。 */
     toolResults: z.boolean().default(true),
-    /** 工具结果摘要截断字符数。 */
-    toolResultMaxChars: z.number().default(200),
+    /** 工具结果摘要截断字符数（下界 1）。 */
+    toolResultMaxChars: z.number().min(1).default(200),
   }) as z<unknown, BotsModuleConfig>).default({
     cardUpdateThrottleMs: 500,
     cardMaxBytes: 26_000,

@@ -409,6 +409,17 @@ describe('tool/result 消费', () => {
     ])
   })
 
+  test('多行结果折叠空白为单行（不破坏 └ 行缩进与 markdown 结构）', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', result({
+      message: { content: [{ type: 'text', text: '  第一行\n\n# 第二行\t末  ' }], source: { callId: 'c1' } },
+    }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — 第一行 # 第二行 末\n\n', title: '步骤 1 · 工具调用' },
+    ])
+  })
+
   test('失败结果：❌ 行并按 toolResultMaxChars 截断', async () => {
     const { rt, outbound } = setup()
     outbound.handleSessionEvent('s1', result({

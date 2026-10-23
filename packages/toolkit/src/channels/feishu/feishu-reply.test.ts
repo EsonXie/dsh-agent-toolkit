@@ -109,6 +109,23 @@ describe('FeishuReplyHandle', () => {
     expect(panel.elements[0].content).toBe('想一想')
   })
 
+  test('带 title 的 tools 段：insert 面板标题保留，breakCard 重放同样保留', async () => {
+    const { api, calls } = fakeApi()
+    const { reply } = make(api)
+    await reply.update([{ kind: 'tools', content: '🔧 **shell** — {}\n\n', title: '步骤 1 · 工具调用' }])
+    await vi.advanceTimersByTimeAsync(500)
+    const insert = calls.find((c) => c.op === 'insertElement')!
+    const panel = JSON.parse(String(insert.args[1])) as { header: { title: { content: string } } }
+    expect(panel.header.title.content).toBe('步骤 1 · 工具调用')
+    // 重放路径：整卡重建同样取段 title（不回落默认标题）
+    await reply.breakCard()
+    const replace = calls.find((c) => c.op === 'replaceCard')!
+    const replayed = JSON.parse(String(replace.args[1])) as {
+      body: { elements: { tag: string; header?: { title: { content: string } } }[] }
+    }
+    expect(replayed.body.elements[0]!.header!.title.content).toBe('步骤 1 · 工具调用')
+  })
+
   test('finalize：冲刷尾部 → 关流式 → 状态行定格 → 全量重放', async () => {
     const { api, calls } = fakeApi()
     const { reply } = make(api)

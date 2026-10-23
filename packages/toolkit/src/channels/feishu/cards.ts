@@ -14,7 +14,7 @@ export const PROCESS_OMITTED = '…（已省略前文）\n'
 /** 输出中状态行文案。 */
 export const STATUS_STREAMING = '⏳ 输出中…'
 
-/** breakCard 中途定格状态行文案（问答 settle 打断：旧卡关流整卡重放、后续输出开新卡续写；不残留「输出中」）。 */
+/** breakCard 中途定格状态行文案（问答/审批卡 present 前打断：旧卡先关流整卡重放，卡片随后发出、后续输出开新卡续写；不残留「输出中」）。 */
 export const STATUS_BREAK = '⏸ 已暂停，后续输出见下方新卡片'
 
 /** 定格状态行文案。 */
