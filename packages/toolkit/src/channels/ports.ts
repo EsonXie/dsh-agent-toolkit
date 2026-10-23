@@ -95,6 +95,11 @@ export interface SessionRuntime {
   /** 当前 turn 归集状态；无进行中 turn 为 undefined。 */
   turn: {
     n: number; segments: TurnSegment[]; began: boolean; lastTextStep?: number; attemptStep?: number
+    /** 尾 process/tools 段的归属 step（切段合并判定；与尾段 kind 同时匹配才合并）。 */
+    processStep?: number
+    toolsStep?: number
+    /** 本 turn callId→工具名映射（tool/call 写入，tool/result 读取；turn/end 随 turn 销毁）。 */
+    toolNames?: Map<string, string>
     /** 本 attempt 过程区基线（start 帧记录）：reasoning 只可能并入尾过程段或新开段，settle 对账按此区间定位。 */
     attemptProcessBase?: { seg: number; len: number }
     /** 帧统计（frame-stats debug 事件；turn/end 输出后随 turn 销毁）。 */

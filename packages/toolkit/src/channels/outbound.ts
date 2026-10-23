@@ -56,20 +56,6 @@ export function appendToSegments(segments: TurnSegment[], kind: 'text' | 'proces
   else segments.push({ kind, content: text })
 }
 
-/** 向段序列应用一个流式 chunk：text-delta → text、reasoning-delta → process、reasoning block-end → 过程段段落分隔；其余类型不消费返回 false。 */
-export function applyStreamChunk(segments: TurnSegment[], chunk: StreamChunk): boolean {
-  if (chunk.type === 'text-delta') {
-    appendToSegments(segments, 'text', chunk.text)
-  } else if (chunk.type === 'reasoning-delta') {
-    appendToSegments(segments, 'process', chunk.text)
-  } else if (chunk.type === 'block-end' && chunk.block?.type === 'reasoning' && segments[segments.length - 1]?.kind === 'process') {
-    appendToSegments(segments, 'process', '\n\n')
-  } else {
-    return false
-  }
-  return true
-}
-
 /**
  * 对账尾 text 段：把最后一个 text 段的内容替换为权威全文（丢帧补齐）。
  * 前置条件：调用方已保证尾 text 段归属本结算 step（lastTextStep 命中结算 step）。
@@ -97,7 +83,7 @@ export function processOf(content: readonly unknown[]): string {
       parts.push(b.text)
     } else if (b.type === 'tool_call' && typeof b.name === 'string') {
       const args = typeof b.arguments === 'string' ? b.arguments : JSON.stringify(b.arguments ?? {})
-      parts.push(`🔧 ${b.name} — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}`)
+      parts.push(`🔧 **${b.name}** — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}`)
     }
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n\n`
@@ -231,15 +217,7 @@ export class Outbound {
       this.debugLog?.({ event: 'reconcile', sessionId, chatId: rt.chatId, turn: turn.n, step, result, reasoning: reasoningResult, tailLen, authoritativeLen: authoritative.length })
       const changed = result === 'replaced' || result === 'appended' || reasoningResult === 'replaced' || reasoningResult === 'appended'
       if (!changed) return
-      const snapshot = turn.segments.map((s) => ({ ...s }))
-      this.enqueue(rt, async () => {
-        if (rt.reply === undefined) return
-        if (!turn.began) {
-          await rt.reply.beginTurn()
-          turn.began = true
-        }
-        await rt.reply.update(snapshot)
-      })
+      this.updateSegments(rt, turn)
       return
     }
 
@@ -250,17 +228,32 @@ export class Outbound {
       const turn = rt.turn
       if (turn === undefined || turn.n !== (event.data.turn as number)) return
       const name = event.data.name as string
+      const callId = event.data.callId as string
+      turn.toolNames ??= new Map()
+      turn.toolNames.set(callId, name)
       const args = typeof event.data.arguments === 'string' ? event.data.arguments : JSON.stringify(event.data.arguments ?? {})
-      appendToSegments(turn.segments, 'process', `🔧 ${name} — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}\n\n`)
-      const snapshot = turn.segments.map((s) => ({ ...s }))
-      this.enqueue(rt, async () => {
-        if (rt.reply === undefined) return
-        if (!turn.began) {
-          await rt.reply.beginTurn()
-          turn.began = true
-        }
-        await rt.reply.update(snapshot)
-      })
+      const line = `🔧 **${name}** — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}\n\n`
+      this.appendKind(turn, this.toolSegmentKind(), event.data.step as number, line)
+      this.updateSegments(rt, turn)
+      return
+    }
+
+    if (event.type === 'tool/result') {
+      if (!this.processDisplay.toolResults) return
+      const turn = rt.turn
+      if (turn === undefined || turn.n !== (event.data.turn as number)) return
+      const message = event.data.message as { content?: readonly unknown[]; isError?: unknown; source?: { callId?: unknown } } | undefined
+      const callId = message?.source?.callId
+      const name = (typeof callId === 'string' ? turn.toolNames?.get(callId) : undefined) ?? '工具'
+      const reason = (event.data.error as { reason?: unknown } | undefined)?.reason
+      const text = textOf(message?.content ?? []) || (typeof reason === 'string' ? reason : '')
+      const isError = message?.isError === true
+      const summary = text === ''
+        ? (isError ? '执行失败' : '执行完成')
+        : truncateDetail(text, this.processDisplay.toolResultMaxChars)
+      const line = `　└ ${isError ? '❌' : '✅'} **${name}** — ${summary}\n\n`
+      this.appendKind(turn, this.toolSegmentKind(), event.data.step as number, line)
+      this.updateSegments(rt, turn)
       return
     }
 
@@ -317,12 +310,59 @@ export class Outbound {
       if (turn.stats !== undefined && (frame.chunk.type === 'text-delta' || frame.chunk.type === 'reasoning-delta')) turn.stats.droppedNoBaseline += 1
       return
     }
-    if (!applyStreamChunk(turn.segments, frame.chunk)) return
+    if (!this.applyChunk(turn, frame.chunk, step)) return
     if (turn.stats !== undefined) {
       if (frame.chunk.type === 'text-delta') turn.stats.textDeltas += 1
       else if (frame.chunk.type === 'reasoning-delta') turn.stats.reasoningDeltas += 1
     }
     if (frame.chunk.type === 'text-delta') turn.lastTextStep = step   // 对账防护：尾 text 段的归属 step
+    this.updateSegments(rt, turn)
+  }
+
+  /** 工具行进 tools 段（split）或 process 段（mixed）。 */
+  private toolSegmentKind(): 'process' | 'tools' {
+    return this.processDisplay.mode === 'split' ? 'tools' : 'process'
+  }
+
+  /**
+   * 向 process/tools 段追加内容：仅当尾段同类且归属同一 step 才合并，否则新开段并按 split 模式写标题
+   * （mixed 模式不写，渲染层用默认标题）。title 只在建段时写一次。
+   */
+  private appendKind(
+    turn: NonNullable<SessionRuntime['turn']>,
+    kind: 'process' | 'tools',
+    step: number,
+    text: string,
+  ): void {
+    const tail = turn.segments[turn.segments.length - 1]
+    const kindStep = kind === 'process' ? turn.processStep : turn.toolsStep
+    if (tail !== undefined && tail.kind === kind && kindStep === step) {
+      tail.content += text
+    } else {
+      const title = this.processDisplay.mode === 'split' ? `步骤 ${step} · ${kind === 'process' ? '思考' : '工具调用'}` : undefined
+      turn.segments.push(title === undefined ? { kind, content: text } : { kind, content: text, title })
+    }
+    if (kind === 'process') turn.processStep = step
+    else turn.toolsStep = step
+  }
+
+  /** 流式 chunk → 段：text-delta → text、reasoning-delta → process、reasoning block-end → 过程段段落分隔；其余不消费返回 false。 */
+  private applyChunk(turn: NonNullable<SessionRuntime['turn']>, chunk: StreamChunk, step: number): boolean {
+    if (chunk.type === 'text-delta') {
+      appendToSegments(turn.segments, 'text', chunk.text)
+    } else if (chunk.type === 'reasoning-delta') {
+      this.appendKind(turn, 'process', step, chunk.text)
+    } else if (chunk.type === 'block-end' && chunk.block?.type === 'reasoning') {
+      if (turn.segments[turn.segments.length - 1]?.kind !== 'process' || turn.processStep !== step) return false
+      this.appendKind(turn, 'process', step, '\n\n')
+    } else {
+      return false
+    }
+    return true
+  }
+
+  /** 全量段快照 → 渠道（beginTurn 惰性建卡；同一 turn 只调一次）。 */
+  private updateSegments(rt: SessionRuntime, turn: NonNullable<SessionRuntime['turn']>): void {
     const snapshot = turn.segments.map((s) => ({ ...s }))
     this.enqueue(rt, async () => {
       if (rt.reply === undefined) return

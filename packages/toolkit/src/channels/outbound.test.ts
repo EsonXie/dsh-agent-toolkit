@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from 'vitest'
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { ReplyHandle, TurnSegment, TurnStatus } from './channel.ts'
-import { Outbound, applyStreamChunk, lastTextOf, mapTurnEnd, processOf, reasoningOf, reconcileTrailingText, textOf } from './outbound.ts'
+import { DEFAULT_PROCESS_DISPLAY, Outbound, lastTextOf, mapTurnEnd, processOf, reasoningOf, reconcileTrailingText, textOf } from './outbound.ts'
 import type { SessionRuntime } from './ports.ts'
 
 /** 构造一个 chunk 帧（attemptId/revision/index/time 宿主细节对 outbound 不消费，用占位；chunk 帧无 turn/step，由 start 帧建基线）。 */
@@ -60,7 +60,7 @@ describe('processOf', () => {
       { type: 'reasoning', text: '想一下' },
       { type: 'text', text: '正文' },
       { type: 'tool_call', id: 'c1', name: 'shell', arguments: { command: 'ls' } },
-    ])).toBe('想一下\n\n🔧 shell — {"command":"ls"}\n\n')
+    ])).toBe('想一下\n\n🔧 **shell** — {"command":"ls"}\n\n')
     expect(processOf([{ type: 'text', text: 'a' }])).toBe('')
   })
 
@@ -129,7 +129,7 @@ describe('Outbound.handleSessionEvent', () => {
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:先读文件' },
       { op: 'update', arg: 'process:先读文件\n\n' },
-      { op: 'update', arg: 'process:先读文件\n\n🔧 fs_read — {"path":"a.ts"}\n\n' },
+      { op: 'update', arg: 'process:先读文件\n\n🔧 **fs_read** — {"path":"a.ts"}\n\n' },
     ])
   })
 
@@ -146,8 +146,8 @@ describe('Outbound.handleSessionEvent', () => {
     expect(calls).toEqual([
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:想' },
-      { op: 'update', arg: 'process:想🔧 fs_read — {}\n\n' },
-      { op: 'update', arg: 'process:想🔧 fs_read — {}\n\n | text:好' },
+      { op: 'update', arg: 'process:想🔧 **fs_read** — {}\n\n' },
+      { op: 'update', arg: 'process:想🔧 **fs_read** — {}\n\n | text:好' },
     ])
   })
 
@@ -335,11 +335,161 @@ describe('Outbound.handleSessionEvent', () => {
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:想一' },
       { op: 'update', arg: 'process:想一 | text:你好' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 fs_read — {}\n\n' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 fs_read — {}\n\n再想' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 fs_read — {}\n\n再想 | text:世界' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n | process:再想' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n | process:再想 | text:世界' },
       { op: 'finalize', arg: 'done' },
     ])
+  })
+})
+
+describe('过程区按 step 切段', () => {
+  function splitOutbound(rt: SessionRuntime): Outbound {
+    return new Outbound(new Map([['s1', rt]]), () => undefined, 500, undefined, undefined,
+      { ...DEFAULT_PROCESS_DISPLAY, mode: 'split' })
+  }
+
+  test('split：step 变化切段，reasoning 进 process、工具行进 tools，切段时写标题', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = splitOutbound(rt)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r1' }))
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'shell', arguments: '{}' } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r2' }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: 'r1', title: '步骤 1 · 思考' },
+      { kind: 'tools', content: '🔧 **shell** — {}\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: 'r2', title: '步骤 2 · 思考' },
+    ])
+  })
+
+  test('mixed：工具行同进 process 段，step 变化切段且不写标题', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r1' }))
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'shell', arguments: '{}' } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r2' }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: 'r1🔧 **shell** — {}\n\n' },
+      { kind: 'process', content: 'r2' },
+    ])
+  })
+})
+
+describe('tool/result 消费', () => {
+  function setup(display: Partial<typeof DEFAULT_PROCESS_DISPLAY> = {}) {
+    const { calls, reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined, 500, undefined, undefined,
+      { ...DEFAULT_PROCESS_DISPLAY, mode: 'split', ...display })
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'shell', arguments: '{}' } })
+    return { calls, rt, outbound }
+  }
+
+  function result(data: Record<string, unknown>): { type: string; data: Record<string, unknown> } {
+    return { type: 'tool/result', data: { turn: 1, step: 1, ...data } }
+  }
+
+  test('成功结果：向 tools 段追加 ✅ 行（带工具名）', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok 1.2KB' }], source: { callId: 'c1' } } }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — ok 1.2KB\n\n', title: '步骤 1 · 工具调用' },
+    ])
+  })
+
+  test('失败结果：❌ 行并按 toolResultMaxChars 截断', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', result({
+      message: { content: [{ type: 'text', text: 'x'.repeat(250) }], isError: true, source: { callId: 'c1' } },
+    }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: `🔧 **shell** — {}\n\n　└ ❌ **shell** — ${'x'.repeat(200)}…\n\n`, title: '步骤 1 · 工具调用' },
+    ])
+  })
+
+  test('无 text 块且无 error.reason：按 isError 兜底「执行完成」/「执行失败」', async () => {
+    const ok = setup()
+    ok.outbound.handleSessionEvent('s1', result({ message: { content: [], source: { callId: 'c1' } } }))
+    await drain(ok.rt)
+    expect(ok.rt.turn!.segments[0]!.content).toContain('　└ ✅ **shell** — 执行完成')
+
+    const failed = setup()
+    failed.outbound.handleSessionEvent('s1', result({ message: { content: [], isError: true, source: { callId: 'c1' } } }))
+    await drain(failed.rt)
+    expect(failed.rt.turn!.segments[0]!.content).toContain('　└ ❌ **shell** — 执行失败')
+  })
+
+  test('无 text 块时取 error.reason', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', result({
+      message: { content: [{ type: 'image', data: 'x' }], isError: true, source: { callId: 'c1' } },
+      error: { name: 'Error', code: 'FAILED', reason: 'permission denied' },
+    }))
+    await drain(rt)
+    expect(rt.turn!.segments[0]!.content).toContain('　└ ❌ **shell** — permission denied')
+  })
+
+  test('并行工具：结果行按 callId 取正确工具名', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c2', name: 'read_file', arguments: '{}' } })
+    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'done' }], source: { callId: 'c2' } } }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      {
+        kind: 'tools',
+        content: '🔧 **shell** — {}\n\n🔧 **read_file** — {}\n\n　└ ✅ **read_file** — done\n\n',
+        title: '步骤 1 · 工具调用',
+      },
+    ])
+  })
+
+  test('turn 不匹配的迟到结果：段与 update 均不变', async () => {
+    const { calls, rt, outbound } = setup()
+    await drain(rt)
+    const before = rt.turn!.segments.map((s) => ({ ...s }))
+    const updatesBefore = calls.length
+    outbound.handleSessionEvent('s1', result({ turn: 2, message: { content: [{ type: 'text', text: 'late' }], source: { callId: 'c1' } } }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual(before)
+    expect(calls).toHaveLength(updatesBefore)
+  })
+
+  test('toolResults=false：结果事件不产出任何行', async () => {
+    const { calls, rt, outbound } = setup({ toolResults: false })
+    await drain(rt)
+    const before = rt.turn!.segments.map((s) => ({ ...s }))
+    const updatesBefore = calls.length
+    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok' }], source: { callId: 'c1' } } }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual(before)
+    expect(calls).toHaveLength(updatesBefore)
+  })
+
+  test('mixed：结果行追加进 process 段（无标题）', async () => {
+    const { calls, reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'shell', arguments: '{}' } })
+    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok' }], source: { callId: 'c1' } } }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — ok\n\n' },
+    ])
+    expect(calls[calls.length - 1]).toEqual({ op: 'update', arg: 'process:🔧 **shell** — {}\n\n　└ ✅ **shell** — ok\n\n' })
   })
 })
 
@@ -385,7 +535,8 @@ describe('assistant/message 过程区对账', () => {
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
       { kind: 'text', content: 'A' },
-      { kind: 'process', content: '🔧 fs_read — {}\n\n想全\n\n' },
+      { kind: 'process', content: '🔧 **fs_read** — {}\n\n' },
+      { kind: 'process', content: '想全\n\n' },
     ])
   })
 
@@ -472,20 +623,21 @@ describe('assistant/message 过程区对账', () => {
   })
 })
 
-describe('applyStreamChunk / reconcileTrailingText / lastTextOf', () => {
-  test('applyStreamChunk：三类消费，其余返回 false', () => {
-    const segments: { kind: 'text' | 'process'; content: string }[] = []
-    expect(applyStreamChunk(segments, { type: 'text-delta', index: 0, text: 'a' })).toBe(true)
-    expect(applyStreamChunk(segments, { type: 'reasoning-delta', index: 0, text: '想' })).toBe(true)
-    expect(applyStreamChunk(segments, { type: 'block-end', index: 0, block: { type: 'reasoning', text: '想' } })).toBe(true)
-    expect(applyStreamChunk(segments, { type: 'block-start', index: 0, blockType: 'text' })).toBe(false)
-    expect(applyStreamChunk(segments, { type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } })).toBe(false)
-    expect(applyStreamChunk(segments, { type: 'finish', reason: { kind: 'stop' } })).toBe(false)
-    expect(applyStreamChunk(segments, { type: 'tool-call-delta', index: 0, id: 'c1' as never, argumentsDelta: '{}' })).toBe(false)
-    expect(segments).toEqual([
-      { kind: 'text', content: 'a' },
-      { kind: 'process', content: '想\n\n' },
-    ])
+describe('流式 chunk 消费与 reconcileTrailingText / lastTextOf', () => {
+  test('未消费的 chunk（block-start/usage/finish/tool-call-delta）不产生 update，段不变', async () => {
+    const { calls, reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: 'a' }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'block-start', index: 0, blockType: 'text' }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'usage', usage: { inputTokens: 1, outputTokens: 1 } }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'finish', reason: { kind: 'stop' } }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'tool-call-delta', index: 0, id: 'c1' as never, argumentsDelta: '{}' }))
+    await drain(rt)
+    expect(calls).toEqual([{ op: 'beginTurn' }, { op: 'update', arg: 'text:a' }])
+    expect(rt.turn!.segments).toEqual([{ kind: 'text', content: 'a' }])
   })
 
   test('reconcileTrailingText 幂等：内容相等返回 false 且不改段', () => {
