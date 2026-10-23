@@ -4,7 +4,7 @@ import { feishuErrorCode, type FeishuApi } from './api.ts'
 import { preview } from './debug-log.ts'
 import { sanitizeSegments, stripImages, type ImageLookup, type ImageResolverPort } from './images.ts'
 import {
-  buildClosedCardJson, initialStreamState, PENDING_CARD_ID, STATUS_BREAK, STATUS_ELEMENT_ID, STATUS_STREAMING,
+  buildClosedCardJson, initialStreamState, isPanelKind, PENDING_CARD_ID, STATUS_BREAK, STATUS_ELEMENT_ID, STATUS_STREAMING,
   planFinalize, planSync, type CardOp, type PlannedOp, type StreamState,
 } from './cards.ts'
 
@@ -378,8 +378,8 @@ export class FeishuReplyHandle implements ReplyHandle {
       await this.api.setCardStreaming(cardId as string, false, seq + 1).catch(() => undefined)
     }
     if (tail !== undefined) {
-      const kind = this.segments[tail.segIndex]?.kind
-      const base = kind === 'process' ? 0 : reshowTail ? tail.base : tail.base + tail.shownText.length
+      const seg = this.segments[tail.segIndex]
+      const base = seg !== undefined && isPanelKind(seg.kind) ? 0 : reshowTail ? tail.base : tail.base + tail.shownText.length
       this.state = {
         ...this.state,
         cardId: null,

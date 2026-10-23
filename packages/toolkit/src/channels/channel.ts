@@ -7,8 +7,8 @@ export type Disposer = () => void | Promise<void>
 
 export type TurnStatus = 'done' | 'error' | 'cancelled'
 
-/** 一段按时间线排列的输出：text = 正文 markdown 段；process = 思考/工具折叠面板段。 */
-export interface TurnSegment { kind: 'text' | 'process'; content: string }
+/** 一段按时间线排列的输出：text = 正文 markdown 段；process/tools = 思考/工具折叠面板段（title 覆写面板标题）。 */
+export interface TurnSegment { kind: 'text' | 'process' | 'tools'; content: string; title?: string }
 
 /** 一次回复的出站句柄（chat 作用域；turn 级卡片流 + 普通文本通知）。 */
 export interface ReplyHandle {

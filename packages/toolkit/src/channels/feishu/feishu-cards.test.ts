@@ -8,6 +8,8 @@ import {
 // sliceByBytes / sliceTailByBytes 五个测试原样保留（见现文件，不重复列出）
 const text = (content: string): TurnSegment => ({ kind: 'text', content })
 const proc = (content: string): TurnSegment => ({ kind: 'process', content })
+const tools = (content: string, title?: string): TurnSegment => (
+  title === undefined ? { kind: 'tools', content } : { kind: 'tools', content, title })
 
 /** 测试辅助：依次应用全部 commit 得到末态（执行侧的 fold）。 */
 const applyOps = (state: StreamState, ops: readonly PlannedOp[]): StreamState =>
@@ -83,6 +85,20 @@ describe('buildCardJson / buildSegmentJson', () => {
     })
   })
 
+  test('tools → 默认收起折叠面板，header 取传入标题', () => {
+    expect(JSON.parse(buildSegmentJson('tools', 'seg_1', 'x', '步骤 1 · 工具调用'))).toEqual({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'plain_text', content: '步骤 1 · 工具调用' } },
+      elements: [{ tag: 'markdown', content: 'x', element_id: 'seg_1' }],
+    })
+  })
+
+  test('tools 无标题 → 回退到默认面板标题', () => {
+    const panel = JSON.parse(buildSegmentJson('tools', 'seg_1', 'x'))
+    expect(panel.header.title.content).toBe('思考与工具调用过程')
+  })
+
   test('print_step 取配置值', () => {
     const json = JSON.parse(buildCardJson(5))
     expect(json.config.streaming_config.print_step).toEqual({ default: 5 })
@@ -128,6 +144,27 @@ describe('planSync', () => {
     const md = panel.elements[0].content as string
     expect(md.startsWith(PROCESS_OMITTED)).toBe(true)
     expect(Buffer.byteLength(md, 'utf8')).toBeLessThanOrEqual(40)
+  })
+
+  test('tools 段超 processMaxBytes：与 process 同款截尾', () => {
+    const { ops } = planSync(initialStreamState(), [tools('x'.repeat(100))], 28_000, 40, 5)
+    const insert = ops.map((p) => p.op).find((op) => op.type === 'insert')!
+    if (insert.type !== 'insert') throw new Error('expected insert')
+    const panel = JSON.parse(insert.elementJson)
+    const md = panel.elements[0].content as string
+    expect(md.startsWith(PROCESS_OMITTED)).toBe(true)
+    expect(Buffer.byteLength(md, 'utf8')).toBeLessThanOrEqual(40)
+  })
+
+  test('tools 段 insert 计 2 组件：组件数将超限即拆卡', () => {
+    const first = planSync(initialStreamState(), [text('你好')], 28_000, 8_000, 5)
+    const firstState = applyOps(initialStreamState(), first.ops)
+    // 189 + 2 > 190 → 拆卡；若误按 1 计则 190 仍可插
+    const { ops } = planSync({ ...firstState, cardId: 'c1', cardElements: 189 }, [text('你好'), tools('工具')], 28_000, 8_000, 5)
+    const cardOps = ops.map((p) => p.op).filter((op) => op.type !== 'noop')
+    expect(cardOps.map((op) => op.type)).toEqual(['update', 'settings', 'replace', 'create', 'send', 'insert'])
+    expect(cardOps.find((op) => op.type === 'insert')).toEqual(
+      { type: 'insert', elementJson: buildSegmentJson('tools', 'seg_2', '工具'), sequence: 1 })
   })
 
   test('text 段跨卡拆分：满卡关流 → 续卡 insert 续写剩余', () => {
@@ -191,6 +228,22 @@ describe('planSync', () => {
       { type: 'insert', elementJson: buildSegmentJson('process', 'seg_2', '思考内容'), sequence: 1 },
     ])
     expect(state.tail).toEqual({ segIndex: 1, elementId: 'seg_2', base: 0, shownText: '思考内容' })
+  })
+
+  test('tools 段超卡预算拆卡：旧卡定格，续卡整窗重放', () => {
+    const first = planSync(initialStreamState(), [text('一二')], BASE + EL + 6, 8_000, 5)
+    const firstState = applyOps(initialStreamState(), first.ops)
+    const { ops } = planSync({ ...firstState, cardId: 'c1' }, [text('一二'), tools('工具内容')], BASE + EL + 6, 8_000, 5)
+    const state = applyOps({ ...firstState, cardId: 'c1' }, ops)
+    expect(ops.map((p) => p.op).filter((op) => op.type !== 'noop')).toEqual([
+      { type: 'update', elementId: STATUS_ELEMENT_ID, content: STATUS_CONTINUED, sequence: 2 },
+      { type: 'settings', streaming: false, sequence: 3, summary: STATUS_CONTINUED },
+      { type: 'replace', cardId: 'c1', cardJson: expect.any(String), sequence: 4, elements: 2 },
+      { type: 'create', cardJson: buildCardJson(5) },
+      { type: 'send' },
+      { type: 'insert', elementJson: buildSegmentJson('tools', 'seg_2', '工具内容'), sequence: 1 },
+    ])
+    expect(state.tail).toEqual({ segIndex: 1, elementId: 'seg_2', base: 0, shownText: '工具内容' })
   })
 
   test('无变化：空 ops', () => {
@@ -373,6 +426,23 @@ describe('关流后全量重放（replace op）', () => {
     )
     const card = JSON.parse(json) as { body: { elements: { content?: string }[] } }
     expect(card.body.elements[0]!.content).toBe('续写内容')
+  })
+
+  test('buildClosedCardJson：tools 项重放为面板，标题取自段的 title', () => {
+    const json = buildClosedCardJson(
+      [{ segIndex: 0, elementId: 'seg_7', kind: 'tools', base: 0, len: 6 }],
+      [{ kind: 'tools', content: '工具调用内容', title: '步骤 1 · 工具调用' }],
+      undefined,
+      '✅ 输出完成',
+      PROC,
+    )
+    const card = JSON.parse(json) as { body: { elements: unknown[] } }
+    expect(card.body.elements[0]).toEqual({
+      tag: 'collapsible_panel',
+      expanded: false,
+      header: { title: { tag: 'plain_text', content: '步骤 1 · 工具调用' } },
+      elements: [{ tag: 'markdown', content: '工具调用内容', element_id: 'seg_7' }],
+    })
   })
 
   test('封闭 text 段后续增长：重建仍按已提交长度切片，不越界整段', () => {

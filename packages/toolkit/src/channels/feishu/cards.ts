@@ -104,13 +104,18 @@ export function buildCardJson(printStep: number): string {
   })
 }
 
-/** 段元素 JSON（insert op 负载）：process = 默认收起折叠面板；text = 纯 markdown。 */
-export function buildSegmentJson(kind: 'text' | 'process', elementId: string, content: string): string {
-  if (kind === 'process') {
+/** 面板段（折叠渲染）：process / tools。 */
+export function isPanelKind(kind: TurnSegment['kind']): kind is 'process' | 'tools' {
+  return kind === 'process' || kind === 'tools'
+}
+
+/** 段元素 JSON（insert op 负载）：process/tools = 默认收起折叠面板（标题可覆写）；text = 纯 markdown。 */
+export function buildSegmentJson(kind: TurnSegment['kind'], elementId: string, content: string, title?: string): string {
+  if (isPanelKind(kind)) {
     return JSON.stringify({
       tag: 'collapsible_panel',
       expanded: false,
-      header: { title: { tag: 'plain_text', content: '思考与工具调用过程' } },
+      header: { title: { tag: 'plain_text', content: title ?? '思考与工具调用过程' } },
       elements: [{ tag: 'markdown', content, element_id: elementId }],
     })
   }
@@ -134,12 +139,12 @@ export function buildClosedCardJson(
   for (const entry of cardSegs) {
     const seg = segments[entry.segIndex]
     if (seg === undefined) continue
-    const content = entry.kind === 'process'
+    const content = isPanelKind(entry.kind)
       ? sliceTailByBytes(seg.content, processMaxBytes)
       : tail !== undefined && tail.segIndex === entry.segIndex
         ? tail.shownText
         : seg.content.slice(entry.base, entry.base + entry.len)
-    elements.push(JSON.parse(buildSegmentJson(entry.kind, entry.elementId, content)) as unknown)
+    elements.push(JSON.parse(buildSegmentJson(entry.kind, entry.elementId, content, seg.title)) as unknown)
   }
   elements.push({ tag: 'markdown', content: statusLine, element_id: STATUS_ELEMENT_ID })
   return JSON.stringify({
@@ -152,8 +157,8 @@ export function buildClosedCardJson(
 /** 当前卡上一个段元素的登记项（重建整卡用；base = 元素内容在该段 content 中的 char 起始偏移）。
  *  len = 本卡已提交的该段字符数：text 用 content.slice(base, base+len) 复现已提交内容——段封闭后
  *  segments[i].content 仍可能增长（reconcileTrailingText 等），必须钉住已提交长度而非整段；
- *  process 为提交窗口长度（重建走截尾重放，不依赖 len）。 */
-export interface CardSeg { segIndex: number; elementId: string; kind: 'text' | 'process'; base: number; len: number }
+ *  process/tools 为提交窗口长度（重建走截尾重放，不依赖 len）。 */
+export interface CardSeg { segIndex: number; elementId: string; kind: 'text' | 'process' | 'tools'; base: number; len: number }
 
 export interface StreamState {
   /** 当前卡片 id（PENDING_CARD_ID = 创建中）；null = 下一张卡待创建。 */
@@ -248,7 +253,7 @@ export function planSync(
   let i = tail?.segIndex ?? closedSegCount
   while (i < segments.length) {
     const seg = segments[i]
-    const content = seg.kind === 'process' ? sliceTailByBytes(seg.content, processMaxBytes) : seg.content
+    const content = isPanelKind(seg.kind) ? sliceTailByBytes(seg.content, processMaxBytes) : seg.content
     const base = tail !== undefined && tail.segIndex === i
       ? tail.base
       : carry?.segIndex === i ? carry.base : 0
@@ -298,9 +303,9 @@ export function planSync(
     }
 
     // 当前卡上还没有该段的元素 → insert
-    if (seg.kind === 'process') {
+    if (isPanelKind(seg.kind)) {
       const elementId = `seg_${segCounter + 1}`
-      const elementJson = buildSegmentJson('process', elementId, elementContent)
+      const elementJson = buildSegmentJson(seg.kind, elementId, elementContent, seg.title)
       const elBytes = Buffer.byteLength(elementJson, 'utf8')
       if (cardId !== null && (cardBytes + elBytes > maxBytes || cardElements + 2 > CARD_ELEMENT_LIMIT)) {
         closeCard()
@@ -313,7 +318,7 @@ export function planSync(
       cardBytes += elBytes
       cardElements += 2
       tail = { segIndex: i, elementId, base: 0, shownText: elementContent }
-      cardSegs = [...cardSegs, { segIndex: i, elementId, kind: 'process', base: 0, len: elementContent.length }]
+      cardSegs = [...cardSegs, { segIndex: i, elementId, kind: seg.kind, base: 0, len: elementContent.length }]
       push({ type: 'insert', elementJson, sequence: seq })
     } else {
       if (elementContent.length === 0) {   // 空 text 段不占卡
