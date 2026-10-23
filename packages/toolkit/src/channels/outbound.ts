@@ -326,8 +326,8 @@ export class Outbound {
   }
 
   /**
-   * 向 process/tools 段追加内容：仅当尾段同类且归属同一 step 才合并，否则新开段并按 split 模式写标题
-   * （mixed 模式不写，渲染层用默认标题）。title 只在建段时写一次。
+   * 向 process/tools 段追加内容：mixed 模式仅按尾段同类合并（整 turn 单面板，不按 step 切）；
+   * split 模式还要求归属同一 step 才合并，否则新开段并写标题 `步骤 N · 思考/工具调用`。title 只在建段时写一次。
    */
   private appendKind(
     turn: NonNullable<SessionRuntime['turn']>,
@@ -337,7 +337,8 @@ export class Outbound {
   ): void {
     const tail = turn.segments[turn.segments.length - 1]
     const kindStep = kind === 'process' ? turn.processStep : turn.toolsStep
-    if (tail !== undefined && tail.kind === kind && kindStep === step) {
+    const sameRun = this.processDisplay.mode === 'mixed' || kindStep === step
+    if (tail !== undefined && tail.kind === kind && sameRun) {
       tail.content += text
     } else {
       const title = this.processDisplay.mode === 'split' ? `步骤 ${step} · ${kind === 'process' ? '思考' : '工具调用'}` : undefined
@@ -354,7 +355,8 @@ export class Outbound {
     } else if (chunk.type === 'reasoning-delta') {
       this.appendKind(turn, 'process', step, chunk.text)
     } else if (chunk.type === 'block-end' && chunk.block?.type === 'reasoning') {
-      if (turn.segments[turn.segments.length - 1]?.kind !== 'process' || turn.processStep !== step) return false
+      if (turn.segments[turn.segments.length - 1]?.kind !== 'process') return false
+      if (this.processDisplay.mode === 'split' && turn.processStep !== step) return false
       this.appendKind(turn, 'process', step, '\n\n')
     } else {
       return false

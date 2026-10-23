@@ -336,8 +336,8 @@ describe('Outbound.handleSessionEvent', () => {
       { op: 'update', arg: 'process:想一' },
       { op: 'update', arg: 'process:想一 | text:你好' },
       { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n | process:再想' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n | process:再想 | text:世界' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n再想' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n再想 | text:世界' },
       { op: 'finalize', arg: 'done' },
     ])
   })
@@ -367,7 +367,7 @@ describe('过程区按 step 切段', () => {
     ])
   })
 
-  test('mixed：工具行同进 process 段，step 变化切段且不写标题', async () => {
+  test('mixed：工具行同进 process 段，不按 step 切段且不写标题（整 turn 单面板）', async () => {
     const { reply } = recorder()
     const rt = fakeRuntime(reply)
     const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
@@ -377,10 +377,10 @@ describe('过程区按 step 切段', () => {
     outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'shell', arguments: '{}' } })
     outbound.handleAssistantFrame('s1', startFrame(1, 2))
     outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r2' }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'block-end', index: 0, block: { type: 'reasoning', text: 'r2' } }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'process', content: 'r1🔧 **shell** — {}\n\n' },
-      { kind: 'process', content: 'r2' },
+      { kind: 'process', content: 'r1🔧 **shell** — {}\n\nr2\n\n' },
     ])
   })
 })
@@ -546,8 +546,7 @@ describe('assistant/message 过程区对账', () => {
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
       { kind: 'text', content: 'A' },
-      { kind: 'process', content: '🔧 **fs_read** — {}\n\n' },
-      { kind: 'process', content: '想全\n\n' },
+      { kind: 'process', content: '🔧 **fs_read** — {}\n\n想全\n\n' },
     ])
   })
 

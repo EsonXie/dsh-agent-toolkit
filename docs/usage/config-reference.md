@@ -61,7 +61,7 @@
 | `feishu.cardMaxBytes` | number | `26000` | 单张卡片真实 DSL 字节上限（含面板结构开销与 JSON 转义；飞书硬上限 30KB 留余量），超限自动拆卡，旧卡状态行定格 |
 | `feishu.cardPrintStep` | number | `5` | 卡片打字机单次打印步长（越大越快），配合节流控制流式刷新观感 |
 | `feishu.processMaxBytes` | number | `8000` | 过程区（思考 + 工具调用折叠面板）字节上限，超限截尾保留最近内容 |
-| `feishu.processPanelMode` | string | `mixed` | 过程区展示模式：`mixed` = 思考与工具调用同进一个折叠面板；`split` = 按 step 分两张面板，标题分别为「步骤 N · 思考」「步骤 N · 工具调用」。非法值回落 `mixed` 并记 warn |
+| `feishu.processPanelMode` | string | `mixed` | 过程区展示模式：`mixed` = 思考与工具调用合并为整 turn 一张折叠面板；`split` = 按 step 分两张面板，标题分别为「步骤 N · 思考」「步骤 N · 工具调用」。非法值回落 `mixed` 并记 warn |
 | `feishu.toolResults` | boolean | `true` | 是否展示工具结果行（`　└ ✅ **工具名** — 结果摘要` / `❌`；摘要压成单行）；`false` 时只显示工具调用行 |
 | `feishu.toolResultMaxChars` | number | `200` | 工具结果摘要截断字符数（最小 1，超出追加省略号） |
 | `feishu.registerAppTimeoutMs` | number | `600000` | 扫码一键创建应用的轮询超时（毫秒，默认 10 分钟） |
