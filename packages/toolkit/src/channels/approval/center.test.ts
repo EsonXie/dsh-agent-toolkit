@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { describe, expect, test, vi } from 'vitest'
 import { ApprovalCenter, type ApprovalPresentation, type ApprovalPrompt, type ApprovalRequestLike } from './center.ts'
+import { STATUS_WAIT_APPROVAL, type ReplyHandle } from '../channel.ts'
 import type { SessionRuntime } from '../ports.ts'
 
 function fakeRt(sessionId: string, botId = 'reviewer', initiatorOpenId = 'ou_initiator'): SessionRuntime {
@@ -16,6 +17,23 @@ function harness(opts: { presentError?: Error; timeoutMs?: number } = {}) {
   const warns: string[] = []
   const presented: ApprovalPrompt[] = []
   const finalized: { status: string; operatorName?: string }[] = []
+  const order: string[] = []
+  const breakStatusLines: (string | undefined)[] = []
+  const breakResolvedAtPresent: boolean[] = []
+  let breakResolved = false
+  const breakCard = vi.fn(async (statusLine?: string) => {
+    order.push('breakCard')
+    breakStatusLines.push(statusLine)
+    await Promise.resolve()
+    breakResolved = true
+  })
+  const reply: ReplyHandle = {
+    beginTurn: async () => undefined,
+    update: async () => undefined,
+    finalize: async () => undefined,
+    notice: async () => undefined,
+    breakCard,
+  }
   const presentation: ApprovalPresentation = {
     finalize: async (status, operatorName) => { finalized.push({ status, ...(operatorName !== undefined ? { operatorName } : {}) }) },
   }
@@ -26,6 +44,8 @@ function harness(opts: { presentError?: Error; timeoutMs?: number } = {}) {
           botName: '评审',
           presenter: {
             present: async (prompt) => {
+              order.push('present')
+              breakResolvedAtPresent.push(breakResolved)
               if (opts.presentError !== undefined) throw opts.presentError
               presented.push(prompt)
               return presentation
@@ -37,7 +57,7 @@ function harness(opts: { presentError?: Error; timeoutMs?: number } = {}) {
     () => randomUUID(),
     opts.timeoutMs,
   )
-  return { sessions, warns, presented, finalized, center }
+  return { sessions, warns, presented, finalized, order, breakStatusLines, breakResolvedAtPresent, breakCard, reply, center }
 }
 
 function ask(sessionId: string, signal?: AbortSignal): ApprovalRequestLike {
@@ -77,6 +97,18 @@ test('正常链路：发卡挂起，点允许 resolve allowed-once 并定格卡�
   expect(ack).toEqual({ toast: '已允许' })
   await expect(pending).resolves.toBe('allowed-once')
   await vi.waitFor(() => { expect(finalized).toEqual([{ status: 'allowed', operatorName: '张三' }]) })
+})
+
+test('present 前 await breakCard(STATUS_WAIT_APPROVAL)：审批卡发出时流式卡已定格', async () => {
+  const { sessions, presented, center, reply, order, breakStatusLines, breakResolvedAtPresent } = harness()
+  sessions.set('s1', { ...fakeRt('s1'), reply })
+  const pending = center.handleRequest(ask('s1'))
+  await vi.waitFor(() => { expect(presented).toHaveLength(1) })
+  expect(order.slice(0, 2)).toEqual(['breakCard', 'present'])
+  expect(breakStatusLines).toEqual([STATUS_WAIT_APPROVAL])
+  expect(breakResolvedAtPresent).toEqual([true])
+  center.dispose()
+  await expect(pending).resolves.toBe('cancelled')
 })
 
 test('点拒绝 resolve rejected', async () => {

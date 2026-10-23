@@ -593,6 +593,21 @@ describe('ReplyHandle.breakCard', () => {
     expect(calls.filter((c) => c.op === 'updateCardElement')).toEqual([])   // 全程无状态行/尾段 update
   })
 
+  test('自定义状态行：定格卡重放使用传入文案', async () => {
+    const { api, calls } = fakeApi()
+    const { reply } = make(api)
+    await reply.update([{ kind: 'text', content: '结论' }])
+    await vi.advanceTimersByTimeAsync(500)
+    await reply.breakCard('⏸ 等待回答，后续输出见下方新卡片')
+    const replace = calls.find((c) => c.op === 'replaceCard')!
+    const replayed = JSON.parse(String(replace.args[1])) as {
+      body: { elements: { content: string; element_id: string }[] }
+    }
+    expect(replayed.body.elements.at(-1)).toMatchObject({
+      content: '⏸ 等待回答，后续输出见下方新卡片', element_id: 'status',
+    })
+  })
+
   test('breakCard 后无新增量：update 不建空卡、不重播旧段', async () => {
     const { api, calls } = fakeApi()
     const { reply } = make(api)

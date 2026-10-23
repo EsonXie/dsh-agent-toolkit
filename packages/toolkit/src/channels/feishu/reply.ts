@@ -101,14 +101,15 @@ export class FeishuReplyHandle implements ReplyHandle {
 
   /**
    * 定格当前流式卡并整卡重放，后续 update 开新卡续写。
-   * 关流后发全量重放（同拆卡/定格路径，根治关流时平台打字机存量未渲染完），状态行定格为
+   * 关流后发全量重放（同拆卡/定格路径，根治关流时平台打字机存量未渲染完），状态行缺省定格为
    * STATUS_BREAK「已暂停」（2026-09-17 验收裁定，取代 RULING A 的「保持输出中」——旧卡被状态重置
-   * 丢弃后不再有收尾机会，残留「输出中」永久误导；同 09-08 拆卡路径确立的「关流即换状态行」不变量）。
+   * 丢弃后不再有收尾机会，残留「输出中」永久误导；同 09-08 拆卡路径确立的「关流即换状态行」不变量）；
+   * 调用方可传 statusLine 覆写（问答/审批打断时为等待态文案）。
    * 顺序与 closeCard()/planFinalize 一致：settings 关流 seq+1、replace 重放 seq+2。
-   * 问答卡 settle 后调用：旧卡留在问答卡上方，作答后的输出在下方新卡继续打字机。
+   * 问答/审批卡 present 前调用：旧卡先定格，卡片随后发出，作答/审批后的输出在下方新卡继续打字机。
    * 无卡（turn 尚无产出）/ 已 finalize 时空操作；错误一律经 enqueue 吞掉，绝不向调用方抛。
    */
-  async breakCard(): Promise<void> {
+  async breakCard(statusLine: string = STATUS_BREAK): Promise<void> {
     if (this.finalized) return
     // 先落定在飞的 flush（与 finalize 同款的 timer 清理 + flush + await tail）。
     if (this.timer !== undefined) {
@@ -123,7 +124,7 @@ export class FeishuReplyHandle implements ReplyHandle {
       this.enqueue(() => withRetry(() => this.api.setCardStreaming(cardId, false, seq + 1)).then(() => undefined))
       await this.tail
       // 重放负载须取重置前的已提交内容（cardSegs/segments/tail），与卡片当前直显逐字节一致。
-      const replayJson = buildClosedCardJson(cardSegs, this.sanitizedSegments(), tail, STATUS_BREAK, this.tunables.processMaxBytes)
+      const replayJson = buildClosedCardJson(cardSegs, this.sanitizedSegments(), tail, statusLine, this.tunables.processMaxBytes)
       this.enqueue(() => withRetry(() => this.api.replaceCard(cardId, replayJson, seq + 2)).then(() => undefined))
       await this.tail
       this.closedCardId = cardId

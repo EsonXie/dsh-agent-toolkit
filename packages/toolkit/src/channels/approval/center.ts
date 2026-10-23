@@ -3,6 +3,7 @@
  *  超时自动拒绝（0.4.7）：present 成功入 pending 起 approvalTimeoutMs 定时器，到点无人审批即自动拒绝
  *  （outcome rejected + 卡片定格 rejected）；<= 0 关闭；定时器在 settle 统一清理，幂等不二次 settle。 */
 import { randomUUID } from 'node:crypto'
+import { STATUS_WAIT_APPROVAL } from '../channel.ts'
 import type { SessionRuntime } from '../ports.ts'
 
 export type ApprovalOutcome = 'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'
@@ -94,6 +95,7 @@ export class ApprovalCenter {
     const key = this.newId()
     let presentation: ApprovalPresentation
     try {
+      await rt.reply?.breakCard?.(STATUS_WAIT_APPROVAL)
       presentation = await channel.presenter.present({
         key, chatId: rt.chatId, botName: channel.botName, toolName: req.toolName,
         ...(req.reason !== undefined ? { reason: req.reason } : {}),

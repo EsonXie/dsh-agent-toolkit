@@ -7,6 +7,10 @@ export type Disposer = () => void | Promise<void>
 
 export type TurnStatus = 'done' | 'error' | 'cancelled'
 
+/** 问答/审批打断时流式卡定格状态行（breakCard 入参）：旧卡定格为等待态，后续输出在下方新卡续写。 */
+export const STATUS_WAIT_ANSWER = '⏸ 等待回答，后续输出见下方新卡片'
+export const STATUS_WAIT_APPROVAL = '⏸ 等待审批，后续输出见下方新卡片'
+
 /** 一段按时间线排列的输出：text = 正文 markdown 段；process/tools = 思考/工具折叠面板段（title 覆写面板标题）。 */
 export interface TurnSegment { kind: 'text' | 'process' | 'tools'; content: string; title?: string }
 
@@ -22,8 +26,8 @@ export interface ReplyHandle {
   notice(text: string): Promise<void>
   /** 发送文件消息（可选能力；渠道不支持时缺省，由核心降级提示）。错误向调用方传播。 */
   sendFile?(name: string, data: Uint8Array): Promise<void>
-  /** 定格当前流式卡（关流 + 整卡重放，状态行定格「⏸ 已暂停，后续输出见下方新卡片」），后续 update 开新卡续写；无卡/已 finalize 时空操作。问答卡 settle 后调用。 */
-  breakCard?(): Promise<void>
+  /** 定格当前流式卡（关流 + 整卡重放；statusLine 缺省定格「⏸ 已暂停，后续输出见下方新卡片」），后续 update 开新卡续写；无卡/已 finalize 时空操作。问答/审批卡 present 前调用。 */
+  breakCard?(statusLine?: string): Promise<void>
 }
 
 /** 渠道图片下载产物（媒体类型为渠道侧判定的 MIME 子集；核心侧不感知宿主类型）。 */

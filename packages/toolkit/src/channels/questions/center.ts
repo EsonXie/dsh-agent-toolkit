@@ -3,7 +3,7 @@
  *  超时自动跳过（0.4.7）：present 成功入 pending 起 questionTimeoutMs 定时器，到点等同用户点「跳过」
  *  （reject ASK_CANCELLED + 卡片定格 cancelled）；<= 0 关闭；定时器在 settle 统一清理，幂等不二次 settle。 */
 import { randomUUID } from 'node:crypto'
-import type { DebugSink } from '../channel.ts'
+import { STATUS_WAIT_ANSWER, type DebugSink } from '../channel.ts'
 import type { SessionRuntime } from '../ports.ts'
 import type { CardActionAck, CardActionInput } from '../approval/center.ts'
 
@@ -139,17 +139,15 @@ export class QuestionCenter {
     })
   }
 
-  /** settle 公共尾：摘 pending → 清超时定时器 → 注销 abort 监听 → 定格卡片（fire-and-forget，失败由 presenter 自告警）→ breakCard 续接输出。 */
+  /** settle 公共尾：摘 pending → 清超时定时器 → 注销 abort 监听 → 定格卡片（fire-and-forget，失败由 presenter 自告警）。 */
   private settle(key: string, entry: PendingSet, status: 'answered' | 'cancelled'): void {
     // 幂等守卫：entry 已不在 pending（已作答/已跳过/已 abort/已超时/已 dispose）时直接返回，
-    // 不重复 finalize/breakCard（超时定时器回调与用户操作的竞态兜底）。
+    // 不重复 finalize（超时定时器回调与用户操作的竞态兜底）。
     if (this.pending.get(key) !== entry) return
     if (entry.timer !== undefined) clearTimeout(entry.timer)
     this.pending.delete(key)
     entry.signal?.removeEventListener('abort', entry.onAbort)
     void entry.presentation.finalize(entry.prompt, this.viewOf(entry), status).catch(() => undefined)
-    const reply = this.sessions.get(entry.sessionId)?.reply
-    void reply?.breakCard?.()?.catch?.(() => undefined)
   }
 
   private settleAnswered(key: string, entry: PendingSet): void {
@@ -197,6 +195,7 @@ export class QuestionCenter {
     const answers: AnswerMap = new Map()
     let presentation: QuestionPresentation
     try {
+      await rt.reply?.breakCard?.(STATUS_WAIT_ANSWER)
       presentation = await channel.presenter.present(prompt)
     } catch (error) {
       this.debug?.({

@@ -8,7 +8,7 @@ import {
   type QuestionRequestLike,
   type QuestionView,
 } from './center.ts'
-import type { ReplyHandle } from '../channel.ts'
+import { STATUS_WAIT_ANSWER, type ReplyHandle } from '../channel.ts'
 import type { SessionRuntime } from '../ports.ts'
 
 const CHAT = 'oc_chat1'
@@ -36,7 +36,16 @@ function harness(opts: { presentError?: Error; abortDuringPresent?: AbortControl
   const debugEvents: Record<string, unknown>[] = []
   const presented: { prompt: QuestionPrompt }[] = []
   const finalized: { prompt: QuestionPrompt; view: ViewSnapshot; status: string }[] = []
-  const breakCard = vi.fn(async () => undefined)
+  const order: string[] = []
+  const breakStatusLines: (string | undefined)[] = []
+  const breakResolvedAtPresent: boolean[] = []
+  let breakResolved = false
+  const breakCard = vi.fn(async (statusLine?: string) => {
+    order.push('breakCard')
+    breakStatusLines.push(statusLine)
+    await Promise.resolve()
+    breakResolved = true
+  })
   const reply: ReplyHandle = {
     beginTurn: async () => undefined,
     update: async () => undefined,
@@ -54,6 +63,8 @@ function harness(opts: { presentError?: Error; abortDuringPresent?: AbortControl
           botName: '评审',
           presenter: {
             present: async (prompt) => {
+              order.push('present')
+              breakResolvedAtPresent.push(breakResolved)
               if (opts.presentError !== undefined) throw opts.presentError
               opts.abortDuringPresent?.abort()
               presented.push({ prompt })
@@ -67,7 +78,7 @@ function harness(opts: { presentError?: Error; abortDuringPresent?: AbortControl
     (e) => { debugEvents.push(e) },
     opts.timeoutMs,
   )
-  return { sessions, warns, debugEvents, presented, finalized, breakCard, center, reply }
+  return { sessions, warns, debugEvents, presented, finalized, breakCard, order, breakStatusLines, breakResolvedAtPresent, center, reply }
 }
 
 function item(id: string, extra: Partial<QuestionItemLike> = {}): QuestionItemLike {
@@ -131,6 +142,35 @@ test('发卡失败 → undefined + warn（调用方回退其他应答通道）',
   expect(await center.handleRequest(ask('s1', [item('q1', { options: [{ label: '红' }] })]))).toBeUndefined()
   expect(presented).toHaveLength(0)
   expect(warns.some((m) => m.includes('cardkit boom'))).toBe(true)
+})
+
+test('present 前 await breakCard(STATUS_WAIT_ANSWER)：问答卡发出时流式卡已定格', async () => {
+  const { sessions, presented, center, reply, order, breakStatusLines, breakResolvedAtPresent } = harness()
+  sessions.set('s1', fakeRt('s1', reply))
+  const pending = center.handleRequest(ask('s1', [item('q1', { options: [{ label: '红' }] })]))
+  track(pending)
+  await vi.waitFor(() => { expect(presented).toHaveLength(1) })
+  expect(order.slice(0, 2)).toEqual(['breakCard', 'present'])
+  expect(breakStatusLines).toEqual([STATUS_WAIT_ANSWER])
+  expect(breakResolvedAtPresent).toEqual([true])
+  center.dispose()
+  await expect(pending).rejects.toMatchObject({ code: 'ASK_CANCELLED' })
+})
+
+test('作答 settle 不再触发 breakCard（仅在 present 前定格一次）', async () => {
+  const { sessions, presented, finalized, breakCard, center, reply } = harness()
+  sessions.set('s1', fakeRt('s1', reply))
+  const pending = center.handleRequest(ask('s1', [item('q1', { options: [{ label: '红' }] })]))
+  await vi.waitFor(() => { expect(presented).toHaveLength(1) })
+  expect(center.handleCardAction({
+    chatId: CHAT, operatorOpenId: INITIATOR,
+    value: { kind: 'question', key: presented[0]!.prompt.key, submit: true },
+    formValue: { q0: '红' },
+  })).toEqual({ toast: '已提交作答' })
+  await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['红'] }] })
+  await vi.waitFor(() => { expect(finalized.map((f) => f.status)).toEqual(['answered']) })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(breakCard).toHaveBeenCalledTimes(1)
 })
 
 test('submit：单选+多选+开放+自定义混合，formValue 按位置序号聚合，全齐 resolve', async () => {
@@ -299,7 +339,7 @@ test('作答 settle 后 signal 再 abort → 不重复 finalize/breakCard，prom
   })).toEqual({ toast: '已提交作答' })
   await expect(pending).resolves.toEqual({ answers: [{ id: 'q1', selected: ['红'] }] })
   await vi.waitFor(() => { expect(finalized.map((f) => f.status)).toEqual(['answered']) })
-  // 迟到 abort：abort 监听已注销，不得把已答卡片重绘为 cancelled，也不得二次 breakCard
+  // 迟到 abort：abort 监听已注销，不得把已答卡片重绘为 cancelled，也不得在 settle 时二次 breakCard
   controller.abort()
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(finalized.map((f) => f.status)).toEqual(['answered'])
@@ -476,14 +516,15 @@ test('超时：advance 不足时长不 settle（保持挂起等作答）', async
   }
 })
 
-test('超时：到点等同「跳过」——reject ASK_CANCELLED（message 含 timed out）、finalize cancelled、breakCard 续接', async () => {
+test('超时：到点等同「跳过」——reject ASK_CANCELLED（message 含 timed out）、finalize cancelled、不重复 breakCard', async () => {
   vi.useFakeTimers()
   try {
-    const { sessions, presented, finalized, breakCard, center, reply } = harness({ timeoutMs: 5_000 })
+    const { sessions, presented, finalized, breakCard, breakStatusLines, center, reply } = harness({ timeoutMs: 5_000 })
     sessions.set('s1', fakeRt('s1', reply))
     const pending = center.handleRequest(ask('s1', [item('q1', { options: [{ label: '红' }] })]))
     await flush()
     expect(presented).toHaveLength(1)
+    expect(breakStatusLines).toEqual([STATUS_WAIT_ANSWER])
     // 先挂 rejection 监听再推时钟：避免 advance 落地瞬间 rejection 尚无 handler 被记 unhandled。
     const rejection = expect(pending).rejects.toMatchObject({
       name: 'UserQuestionError',
