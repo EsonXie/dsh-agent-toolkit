@@ -5,7 +5,7 @@ import type { AgentRegistry } from '../agents/registry.ts'
 import { bindingKey, type Binding, type BotRecord } from '../bots/store.ts'
 import type { BotChannel, ChannelHandle, ChannelStatus, ChannelTunables, DebugSink } from './channel.ts'
 import { Inbound } from './inbound.ts'
-import { Outbound } from './outbound.ts'
+import { DEFAULT_PROCESS_DISPLAY, Outbound, type ProcessDisplayOptions } from './outbound.ts'
 import type { AgentsPort, BindingStore, DefaultModelAccessor, SessionCatalogPort, SessionRuntime, WorkspacePort } from './ports.ts'
 import { Router } from './router.ts'
 import type { AttachmentsPort } from './inbound.ts'
@@ -40,6 +40,12 @@ export interface RuntimeDeps {
   questionTimeoutMs?: number
   /** 审批卡超时自动拒绝（毫秒；缺省/<= 0 关闭；见 Config feishu.approvalTimeoutMs）。 */
   approvalTimeoutMs?: number
+  /** 过程区展示模式（缺省 mixed；见 Config feishu.processPanelMode）。 */
+  processPanelMode?: 'mixed' | 'split'
+  /** 是否消费工具结果行（缺省 true；见 Config feishu.toolResults）。 */
+  toolResults?: boolean
+  /** 工具结果摘要截断字符数（缺省 200；见 Config feishu.toolResultMaxChars）。 */
+  toolResultMaxChars?: number
   /** 生产调试事件 sink（outbound reconcile/frame-stats；缺省不记录）。 */
   debugLog?: DebugSink
   resolveSecret(ref: string): Promise<string | undefined>
@@ -72,7 +78,19 @@ export class BotRuntime {
       consumeAnswer: (botId, chatId, threadId, userId, text) => this.questions.tryConsumeText(botId, chatId, threadId, userId, text),
       onError: (m) => deps.log.warn(m),
     })
-    this.outbound = new Outbound(this.sessions, (m) => deps.log.warn(m), deps.maxErrorDetailChars, (rt) => this.inbound.drain(rt.botId, rt.chatId, rt.threadId), deps.debugLog)
+    const processDisplay: ProcessDisplayOptions = {
+      mode: deps.processPanelMode ?? DEFAULT_PROCESS_DISPLAY.mode,
+      toolResults: deps.toolResults ?? DEFAULT_PROCESS_DISPLAY.toolResults,
+      toolResultMaxChars: deps.toolResultMaxChars ?? DEFAULT_PROCESS_DISPLAY.toolResultMaxChars,
+    }
+    this.outbound = new Outbound(
+      this.sessions,
+      (m) => deps.log.warn(m),
+      deps.maxErrorDetailChars,
+      (rt) => this.inbound.drain(rt.botId, rt.chatId, rt.threadId),
+      deps.debugLog,
+      processDisplay,
+    )
     this.approval = new ApprovalCenter(
       this.sessions,
       (botId) => {

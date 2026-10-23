@@ -7,6 +7,7 @@ import type { Binding, BotRecord } from './store.ts'
 import type { ApprovalOutcome, ApprovalRequestLike } from '../channels/approval/center.ts'
 import type { QuestionAnswerLike, QuestionRequestLike } from '../channels/questions/center.ts'
 import { createAgentsPort } from '../channels/agents-port.ts'
+import { BotRuntime } from '../channels/runtime.ts'
 
 vi.mock('../channels/agents-port.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../channels/agents-port.ts')>()
@@ -35,6 +36,9 @@ function makeConfig(approval: boolean, questions = true): BotsModuleConfig {
     debugLogDir: '',
     debugLogRetentionDays: 7,
     imageUpload: true,
+    processPanelMode: 'mixed',
+    toolResults: true,
+    toolResultMaxChars: 200,
   }
 }
 
@@ -181,6 +185,36 @@ describe('setupBots permissionPreset 接线', () => {
     const { ctx } = makeCtx()
     setupBots(ctx, makeConfig(true), makeDeps())
     expect(vi.mocked(createAgentsPort).mock.calls[0]![3]).toBeUndefined()
+  })
+})
+
+describe('setupBots 过程区展示接线', () => {
+  async function bootedRuntime(config: BotsModuleConfig, ctx: Context): Promise<BotRuntime> {
+    const instances: BotRuntime[] = []
+    const spy = vi.spyOn(BotRuntime.prototype, 'startAll').mockImplementation(async function (this: BotRuntime) {
+      instances.push(this)
+    })
+    try {
+      await setupBots(ctx, config, makeDeps())()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(instances).toHaveLength(1)
+    return instances[0]!
+  }
+
+  test('配置透传：processPanelMode/toolResults/toolResultMaxChars 落到 Outbound', async () => {
+    const { ctx } = makeCtx()
+    const runtime = await bootedRuntime({ ...makeConfig(true), processPanelMode: 'split', toolResults: false, toolResultMaxChars: 50 }, ctx)
+    expect(runtime.outbound.display()).toEqual({ mode: 'split', toolResults: false, toolResultMaxChars: 50 })
+  })
+
+  test('非法 processPanelMode：归一化为 mixed 并告警一次', async () => {
+    const { ctx } = makeCtx()
+    const runtime = await bootedRuntime({ ...makeConfig(true), processPanelMode: 'weird' } as unknown as BotsModuleConfig, ctx)
+    expect(runtime.outbound.display().mode).toBe('mixed')
+    const warned = vi.mocked(ctx.logger.warn).mock.calls.filter(([message]) => message.includes('processPanelMode'))
+    expect(warned).toHaveLength(1)
   })
 })
 

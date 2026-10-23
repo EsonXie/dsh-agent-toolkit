@@ -173,6 +173,9 @@ describe('Config 默认值', () => {
       debugLogDir: '',
       debugLogRetentionDays: 7,
       imageUpload: true,
+      processPanelMode: 'mixed',
+      toolResults: true,
+      toolResultMaxChars: 200,
     })
     expect(config.agentTeamPreset).toEqual({
       enabled: true,
@@ -229,6 +232,16 @@ describe('Config 默认值', () => {
   test('feishu.imageUpload：默认开启（出站图片上传正显），显式关闭原样保留', () => {
     expect(Config({}).feishu.imageUpload).toBe(true)
     expect(Config({ feishu: { imageUpload: false } }).feishu.imageUpload).toBe(false)
+  })
+
+  test('feishu 过程区展示三键：默认 mixed/true/200，显式配置原样保留（非法 mode 由 bots 装配回落）', () => {
+    expect(Config({}).feishu.processPanelMode).toBe('mixed')
+    expect(Config({}).feishu.toolResults).toBe(true)
+    expect(Config({}).feishu.toolResultMaxChars).toBe(200)
+    const config = Config({ feishu: { processPanelMode: 'split', toolResults: false, toolResultMaxChars: 50 } })
+    expect(config.feishu.processPanelMode).toBe('split')
+    expect(config.feishu.toolResults).toBe(false)
+    expect(config.feishu.toolResultMaxChars).toBe(50)
   })
 
   test('feishu 调试日志三键：默认开启、默认目录为空（解析到 ~/.dsh/logs/feishu-debug）、默认保留 7 天', () => {

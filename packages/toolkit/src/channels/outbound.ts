@@ -37,6 +37,18 @@ export function lastTextOf(content: readonly unknown[]): string {
 /** 工具调用参数摘要最大字符数。 */
 export const TOOL_ARGS_MAX_CHARS = 120
 
+/** 过程区展示选项（Config feishu.processPanelMode/toolResults/toolResultMaxChars 的归一化视图）。 */
+export interface ProcessDisplayOptions {
+  /** mixed = reasoning 与工具行同进过程段；split = 工具行独立成段。 */
+  mode: 'mixed' | 'split'
+  /** 是否消费 tool/result 追加工具结果行。 */
+  toolResults: boolean
+  /** 工具结果摘要截断字符数。 */
+  toolResultMaxChars: number
+}
+
+export const DEFAULT_PROCESS_DISPLAY: ProcessDisplayOptions = { mode: 'mixed', toolResults: true, toolResultMaxChars: 200 }
+
 /** 向段序列追加内容：与尾段同类则合并，异类开新段。 */
 export function appendToSegments(segments: TurnSegment[], kind: 'text' | 'process', text: string): void {
   const tail = segments[segments.length - 1]
@@ -170,7 +182,14 @@ export class Outbound {
     private readonly onTurnIdle?: (rt: SessionRuntime) => void,
     /** 生产调试事件 sink（reconcile/frame-stats；缺省不记录）。 */
     private readonly debugLog?: DebugSink,
+    /** 过程区展示选项（缺省 DEFAULT_PROCESS_DISPLAY）。 */
+    private readonly processDisplay: ProcessDisplayOptions = DEFAULT_PROCESS_DISPLAY,
   ) {}
+
+  /** 过程区展示选项（只读）。 */
+  display(): ProcessDisplayOptions {
+    return this.processDisplay
+  }
 
   handleSessionEvent(sessionId: string, event: SessionEventLike): void {
     const rt = this.sessions.get(sessionId)

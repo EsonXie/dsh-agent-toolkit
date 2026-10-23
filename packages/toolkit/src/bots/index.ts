@@ -40,7 +40,7 @@ import { createApiHandler } from './api.ts'
 import { RegisterAppService } from './register-app.ts'
 import type { Binding, BotRecord } from './store.ts'
 
-/** project-bot Config 的 19 个全局可调参数：9 个字段名不变（schemastery 定义与默认值源：archive/2026-08-26-merged-plugins/project-bot/src/index.ts:38-45，由 Task 15 平移进 suite Config）；docMaxBytes 与 debugLog/debugLogDir/debugLogRetentionDays 为 Task 5 新增（非 archive 平移）；questionTimeoutMs/approvalTimeoutMs 为 0.4.7 新增（问答卡/审批卡超时自动结束）；sessionsPageSize 为 /sessions 分页新增；imageUpload 为出站图片上传正显新增。 */
+/** project-bot Config 的 22 个全局可调参数：9 个字段名不变（schemastery 定义与默认值源：archive/2026-08-26-merged-plugins/project-bot/src/index.ts:38-45，由 Task 15 平移进 suite Config）；docMaxBytes 与 debugLog/debugLogDir/debugLogRetentionDays 为 Task 5 新增（非 archive 平移）；questionTimeoutMs/approvalTimeoutMs 为 0.4.7 新增（问答卡/审批卡超时自动结束）；sessionsPageSize 为 /sessions 分页新增；imageUpload 为出站图片上传正显新增；processPanelMode/toolResults/toolResultMaxChars 为流式卡展示优化新增。 */
 export interface BotsModuleConfig {
   /** 卡片流式更新节流间隔（毫秒）。 */
   cardUpdateThrottleMs: number
@@ -80,6 +80,12 @@ export interface BotsModuleConfig {
   debugLogRetentionDays: number
   /** 出站图片上传正显（本地路径图片上传飞书换 img_key 内嵌卡片；false 降级文案）。 */
   imageUpload: boolean
+  /** 过程区展示模式：mixed = reasoning 与工具行同段；split = 工具行独立成段。 */
+  processPanelMode: 'mixed' | 'split'
+  /** 是否消费工具结果行（false = 退回只显调用行）。 */
+  toolResults: boolean
+  /** 工具结果摘要截断字符数。 */
+  toolResultMaxChars: number
 }
 
 /** setupBots 的宿主接线依赖（registry 供运行时委派/API 消费；bots/bindings 为插件入口打开的 project_bot 表句柄）。 */
@@ -113,6 +119,12 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
     processingReactionEmoji: config.processingReactionEmoji,
     imageUpload: config.imageUpload,
     ...(debugLog !== undefined ? { debugLog } : {}),
+  }
+
+  // 过程区展示模式：仅 'split' 开启工具行独立成段，其余（含 Config z.string 放进来的非法值）回落 'mixed' 并告警一次。
+  const processPanelMode = config.processPanelMode === 'split' ? 'split' : 'mixed'
+  if (config.processPanelMode !== 'mixed' && config.processPanelMode !== 'split') {
+    log.warn(`[project-bot] feishu.processPanelMode 非法值 "${config.processPanelMode}"，回落 'mixed'`)
   }
 
   const storeSecret = async (key: string, secret: string): Promise<string> => {
@@ -221,6 +233,9 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
       attachments: attachmentsOf,
       catalog: catalogOf,
       injectSender: config.injectSender,
+      processPanelMode,
+      toolResults: config.toolResults,
+      toolResultMaxChars: config.toolResultMaxChars,
       questionTimeoutMs: config.questionTimeoutMs,
       approvalTimeoutMs: config.approvalTimeoutMs,
       resolveSecret: async (ref) => (await ctx.credentials.resolve(credentialRef(ref)))?.value,

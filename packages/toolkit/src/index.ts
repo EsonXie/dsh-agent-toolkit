@@ -82,10 +82,11 @@ export const Config: z<unknown, Config> = z.object({
   timezone: z.string().default('Asia/Shanghai'),
   provider: z.string().default('spawn'),
   toolName: z.string().default('team_delegate'),
-  // feishu 19 个全局可调参数：9 个照归档 project-bot/src/index.ts:38-45 原样平移，docMaxBytes 与
+  // feishu 22 个全局可调参数：9 个照归档 project-bot/src/index.ts:38-45 原样平移，docMaxBytes 与
   // debugLog/debugLogDir/debugLogRetentionDays 为 Task 5 新增（非 archive 平移），permissionPreset 为
   // 本特性新增（可选键），questionTimeoutMs/approvalTimeoutMs 为 0.4.7 新增（问答卡/审批卡超时自动结束），
-  // sessionsPageSize 为 /sessions 分页新增，imageUpload 为出站图片上传正显新增。
+  // sessionsPageSize 为 /sessions 分页新增，imageUpload 为出站图片上传正显新增，
+  // processPanelMode/toolResults/toolResultMaxChars 为流式卡展示优化新增。
   // cast 照 rules 的 `as z<Rule>` 先例：schemastery 的 ObjectT 要求对象级
   // `.default({...})` 字面量含全部 dict 键，而 permissionPreset 无默认值、缺省 undefined，只能经
   // `as z<unknown, BotsModuleConfig>`（BotsModuleConfig.permissionPreset 可选）让默认字面量不含该键。
@@ -119,6 +120,12 @@ export const Config: z<unknown, Config> = z.object({
     debugLogRetentionDays: z.number().default(7),
     /** 出站图片上传正显开关（false = 一律降级文案，无 im:resource 权限的应用可关）。 */
     imageUpload: z.boolean().default(true),
+    /** 过程区展示模式：mixed = reasoning 与工具行同段；split = 工具行独立成段（非法值回落 mixed）。 */
+    processPanelMode: z.string().default('mixed'),
+    /** 是否消费工具结果行（false = 退回只显调用行）。 */
+    toolResults: z.boolean().default(true),
+    /** 工具结果摘要截断字符数。 */
+    toolResultMaxChars: z.number().default(200),
   }) as z<unknown, BotsModuleConfig>).default({
     cardUpdateThrottleMs: 500,
     cardMaxBytes: 26_000,
@@ -138,6 +145,9 @@ export const Config: z<unknown, Config> = z.object({
     debugLogDir: '',
     debugLogRetentionDays: 7,
     imageUpload: true,
+    processPanelMode: 'mixed',
+    toolResults: true,
+    toolResultMaxChars: 200,
   }),
   // agent-team preset 自动生成：派生 shipped standard、禁用 subagent 工具族 4 行，
   // 写入首个 trust=user root；bot/定时任务会话统一挂同一 preset（委派子会话 composeFrom 认父的前提）
