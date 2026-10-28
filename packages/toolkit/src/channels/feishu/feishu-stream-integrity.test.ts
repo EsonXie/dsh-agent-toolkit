@@ -19,7 +19,15 @@ function startFrame(turn: number, step: number): AssistantStreamFrame {
 /** 模拟飞书服务端：卡片实体表 + 元素表，支持按调用序号注入错误；全部卡片 op 记录进 calls 供断言。 */
 function fakeFeishu(failures: Map<string, number[]>) {
   // key = 'updateCardElement' 等 op 名，value = 第 N 次调用（1 起）注入 200860；空 = 全成功
-  const cards = new Map<string, { elements: Map<string, string>; order: string[]; streaming: boolean; sent: boolean }>()
+  type FakePanel = { expanded: boolean; title: string }
+  const cards = new Map<string, {
+    elements: Map<string, string>
+    kinds: Map<string, string>
+    panels: Map<string, FakePanel>
+    order: string[]
+    streaming: boolean
+    sent: boolean
+  }>()
   const counters = new Map<string, number>()
   const calls: Array<{ op: string; args: unknown[] }> = []
   const record = (op: string, args: unknown[]): void => { calls.push({ op, args }) }
@@ -34,7 +42,14 @@ function fakeFeishu(failures: Map<string, number[]>) {
     createCard: async (cardJson) => {
       record('createCard', [cardJson])
       const id = `card_${++cardSeq}`
-      cards.set(id, { elements: new Map([['status', '⏳ 输出中…']]), order: ['status'], streaming: true, sent: false })
+      cards.set(id, {
+        elements: new Map([['status', '⏳ 输出中…']]),
+        kinds: new Map([['status', 'markdown']]),
+        panels: new Map(),
+        order: ['status'],
+        streaming: true,
+        sent: false,
+      })
       return id
     },
     sendCardMessage: async (_chat, cardId) => {
@@ -51,12 +66,22 @@ function fakeFeishu(failures: Map<string, number[]>) {
       record('insertElement', [cardId, elementJson, target, sequence])
       if (shouldFail('insertElement')) throw biz(200860)
       if (!cards.get(cardId)!.streaming) throw biz(200850)
-      const el = JSON.parse(elementJson)
-      const id = el.tag === 'collapsible_panel' ? el.elements[0].element_id : el.element_id
-      const content = el.tag === 'collapsible_panel' ? el.elements[0].content : el.content
+      type PanelEl = {
+        tag: string
+        element_id: string
+        content: string
+        expanded?: boolean
+        header?: { title: { content: string } }
+        elements?: Array<{ element_id: string; content: string }>
+      }
+      const el = JSON.parse(elementJson) as PanelEl
+      const id = el.tag === 'collapsible_panel' ? el.elements![0]!.element_id : el.element_id
+      const content = el.tag === 'collapsible_panel' ? el.elements![0]!.content : el.content
       const card = cards.get(cardId)!
       card.order.splice(card.order.indexOf(target), 0, id)
       card.elements.set(id, content)
+      card.kinds.set(id, el.tag)
+      if (el.tag === 'collapsible_panel') card.panels.set(id, { expanded: el.expanded === true, title: el.header!.title.content })
     },
     setCardStreaming: async (cardId, streaming, sequence, summary) => {
       record('setCardStreaming', [cardId, streaming, sequence, summary])
@@ -67,18 +92,30 @@ function fakeFeishu(failures: Map<string, number[]>) {
       // 全量重放：以 replace 负载重建卡片实体表（与增量 update/insert 同口径，重放内容参与渲染拼接断言）
       const card = cards.get(cardId)
       if (card === undefined) return
-      const parsed = JSON.parse(cardJson) as {
-        body: { elements: Array<{ tag: string; content?: string; element_id?: string; elements?: Array<{ content: string; element_id: string }> }> }
+      type ReplayEl = {
+        tag: string
+        content?: string
+        element_id?: string
+        expanded?: boolean
+        header?: { title: { content: string } }
+        elements?: Array<{ content: string; element_id: string }>
       }
+      const parsed = JSON.parse(cardJson) as { body: { elements: ReplayEl[] } }
       const elements = new Map<string, string>()
+      const kinds = new Map<string, string>()
+      const panels = new Map<string, FakePanel>()
       const order: string[] = []
       for (const el of parsed.body.elements) {
         const id = el.tag === 'collapsible_panel' ? el.elements![0].element_id : el.element_id!
         const content = el.tag === 'collapsible_panel' ? el.elements![0].content : el.content!
         elements.set(id, content)
+        kinds.set(id, el.tag)
+        if (el.tag === 'collapsible_panel') panels.set(id, { expanded: el.expanded === true, title: el.header!.title.content })
         order.push(id)
       }
       card.elements = elements
+      card.kinds = kinds
+      card.panels = panels
       card.order = order
     },
     sendText: async (_chat, text) => { record('sendText', [text]) },
@@ -95,11 +132,37 @@ function fakeFeishu(failures: Map<string, number[]>) {
 
 type Feed = { kind: 'session'; event: { type: string; data: Record<string, unknown> } } | { kind: 'frame'; frame: AssistantStreamFrame }
 
-/** 生成 40 轮「思考×8 + 工具行 + 正文×10 增量」的会话事件 + 帧流（driver 逐条喂 Outbound）。 */
+function toolCall(turn: number, step: number, callId: string, name: string, args: unknown): Feed {
+  return { kind: 'session', event: { type: 'tool/call', data: { turn, step, callId, name, arguments: JSON.stringify(args) } } }
+}
+
+function toolResult(
+  turn: number,
+  step: number,
+  callId: string,
+  options: { text?: string; isError?: boolean; reason?: string } = {},
+): Feed {
+  const { text = '', isError = false, reason } = options
+  return {
+    kind: 'session',
+    event: {
+      type: 'tool/result',
+      data: {
+        turn,
+        step,
+        message: { content: text === '' ? [] : [{ type: 'text', text }], isError, source: { callId } },
+        ...(reason === undefined ? {} : { error: { name: 'Error', reason } }),
+      },
+    },
+  }
+}
+
+/** 生成 40 轮「思考×8 + 并行语义工具调用/乱序结果 + 正文×10 增量」的会话事件 + 帧流（driver 逐条喂 Outbound）。 */
 function* events(turn: number): Generator<Feed> {
   yield { kind: 'session', event: { type: 'turn/start', data: { turn } } }
   for (let round = 0; round < 40; round++) {
-    yield { kind: 'frame', frame: startFrame(turn, round * 2 + 1) }
+    const step = round * 2 + 1
+    yield { kind: 'frame', frame: startFrame(turn, step) }
     for (let i = 0; i < 8; i++) {
       yield { kind: 'frame', frame: chunkFrame({ type: 'reasoning-delta', index: 0, text: `思考片段 r${round}.${i}。` }) }
     }
@@ -108,8 +171,28 @@ function* events(turn: number): Generator<Feed> {
       const piece = text.slice(Math.floor((i - 1) * text.length / 10), Math.floor(i * text.length / 10))
       yield { kind: 'frame', frame: chunkFrame({ type: 'text-delta', index: 1, text: piece }) }
     }
-    yield { kind: 'session', event: { type: 'assistant/message', data: { turn, step: round * 2 + 1, message: { content: [{ type: 'text', text }] } } } }
-    yield { kind: 'session', event: { type: 'tool/call', data: { turn, step: round * 2 + 1, name: 'fs_read', arguments: '{"path":"src/main.ts"}' } } }
+    yield { kind: 'session', event: { type: 'assistant/message', data: { turn, step, message: { content: [{ type: 'text', text }] } } } }
+    yield toolCall(turn, step, `read_${round}`, 'read', { path: `src/round-${round}.ts` })
+    yield toolCall(turn, step, `bash_${round}`, 'bash', { command: `pnpm test -- round ${round}`, cwd: 'packages/toolkit' })
+    if (round === 0) {
+      yield toolCall(turn, step, 'ask_0', 'ask_user_question', { question: '继续？' })
+      yield toolResult(turn, step, 'ask_0', { text: '继续' })
+      yield { kind: 'session', event: { type: 'tool/call', data: { turn, step, name: 'read', arguments: '{"path":"missing-call-id.ts"}' } } }
+    }
+    if (round === 13) {
+      yield toolCall(turn, step, 'plan_13', 'exit_plan_mode', { plan: '...' })
+      yield toolResult(turn, step, 'plan_13', { text: 'approved' })
+    }
+    yield toolResult(
+      turn,
+      step,
+      `bash_${round}`,
+      round % 5 === 2
+        ? { text: `2 tests failed in round ${round}`, isError: true, reason: 'exit code 1' }
+        : { text: `Tests passed for round ${round}` },
+    )
+    yield toolResult(turn, step, `read_${round}`, { text: `读取完成 src/round-${round}.ts\n共 ${round + 1} 行` })
+    if (round === 4) yield toolResult(turn, step, `read_${round}`, { text: '重复结果应被忽略' })
   }
   yield { kind: 'session', event: { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } } }
 }
@@ -137,14 +220,26 @@ async function drive(failures: Map<string, number[]>) {
   return { cards, calls }
 }
 
-function renderedText(cards: Awaited<ReturnType<typeof drive>>['cards']): string {
+type FakeCards = Awaited<ReturnType<typeof drive>>['cards']
+
+function renderedText(cards: FakeCards): string {
   const parts: string[] = []
   for (const card of cards.values()) {
     if (!card.sent) continue
     for (const id of card.order) {
-      if (id === 'status') continue
-      const c = card.elements.get(id)!
-      if (!(c.includes('思考') || c.includes('🔧') || c.startsWith('…（已省略前文）'))) parts.push(c)
+      if (id === 'status' || card.kinds.get(id) === 'collapsible_panel') continue
+      parts.push(card.elements.get(id)!)
+    }
+  }
+  return parts.join('')
+}
+
+function panelContents(cards: FakeCards): string {
+  const parts: string[] = []
+  for (const card of cards.values()) {
+    if (!card.sent) continue
+    for (const id of card.order) {
+      if (card.panels.has(id)) parts.push(card.elements.get(id)!)
     }
   }
   return parts.join('')
@@ -153,11 +248,26 @@ function renderedText(cards: Awaited<ReturnType<typeof drive>>['cards']): string
 const FULL_TEXT = Array.from({ length: 40 }, (_, r) => `第 ${r} 轮正文输出。`.repeat(80)).join('')
 
 describe('端到端内容完整性守护', () => {
-  test('无失败：正文逐字节完整，旧卡状态行全部定格', async () => {
+  test('无失败：正文逐字节完整，语义工具条目状态收敛，旧卡状态行全部定格', async () => {
     const { cards, calls } = await drive(new Map())
     expect(renderedText(cards)).toBe(FULL_TEXT)
     const arr = [...cards.values()]
     expect(arr.length).toBeGreaterThan(1)   // 确认发生了拆卡
+    const panels = arr.filter((card) => card.sent).flatMap((card) => [...card.panels.values()])
+    expect(panels.length).toBeGreaterThan(0)
+    for (const panel of panels) {
+      expect(panel.expanded).toBe(false)
+      expect(panel.title).toBe('思考与工具调用过程')
+    }
+    const processText = panelContents(cards)
+    expect(processText).toContain('📄 **读取文件**')
+    expect(processText).toContain('💻 **执行命令**')
+    expect(processText).toContain('❌')
+    expect(processText).not.toContain('⏳')
+    expect(processText).not.toContain('🔧')
+    expect(processText).not.toContain('"path"')
+    expect(processText).not.toContain('ask_user_question')
+    expect(processText).not.toContain('exit_plan_mode')
     for (const card of arr.slice(0, -1)) {
       expect(card.elements.get('status')).toBe('📦 内容较长，已接续到下一张卡片')
     }

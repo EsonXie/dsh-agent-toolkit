@@ -122,7 +122,7 @@ export const Config: z<unknown, Config> = z.object({
     imageUpload: z.boolean().default(true),
     /** 过程区展示模式：mixed = reasoning 与工具行同段；split = 工具行独立成段（非法值回落 mixed）。 */
     processPanelMode: z.string().default('mixed'),
-    /** 是否消费工具结果行（false = 退回只显调用行）。 */
+    /** 是否展示工具结果详情（默认 true；false 仍更新成功/失败状态，只是不附加 result text/reason）。 */
     toolResults: z.boolean().default(true),
     /** 工具结果摘要截断字符数（下界 1）。 */
     toolResultMaxChars: z.number().min(1).default(200),

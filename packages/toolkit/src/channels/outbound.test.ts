@@ -55,20 +55,23 @@ describe('textOf / mapTurnEnd', () => {
 })
 
 describe('processOf', () => {
-  test('reasoning 取全文；tool_call 渲染摘要行；其余块忽略', () => {
+  test('reasoning 取全文；tool_call 复用语义格式化条目；其余块忽略', () => {
     expect(processOf([
       { type: 'reasoning', text: '想一下' },
       { type: 'text', text: '正文' },
       { type: 'tool_call', id: 'c1', name: 'shell', arguments: { command: 'ls' } },
-    ])).toBe('想一下\n\n🔧 **shell** — {"command":"ls"}\n\n')
+    ])).toBe('想一下\n\n⏳ 💻 **执行命令** — `ls`\n\n')
     expect(processOf([{ type: 'text', text: 'a' }])).toBe('')
   })
 
-  test('参数摘要截断到 120 字符', () => {
-    const out = processOf([{ type: 'tool_call', id: 'c', name: 'n', arguments: { x: 'y'.repeat(200) } }])
-    const line = out.split('\n')[0]
-    expect(line.length).toBeLessThan(200)
-    expect(line.endsWith('…')).toBe(true)
+  test('交互工具不生成过程条目', () => {
+    expect(processOf([{ type: 'tool_call', id: 'c', name: 'ask_user_question', arguments: { question: 'q' } }])).toBe('')
+  })
+
+  test('未知工具只显示工具名，不回落到参数 JSON', () => {
+    const out = processOf([{ type: 'tool_call', id: 'c', name: 'mystery', arguments: { secret: 'x'.repeat(200) } }])
+    expect(out).toBe('⏳ 🔧 **mystery**\n\n')
+    expect(out).not.toContain('secret')
   })
 })
 
@@ -129,7 +132,7 @@ describe('Outbound.handleSessionEvent', () => {
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:先读文件' },
       { op: 'update', arg: 'process:先读文件\n\n' },
-      { op: 'update', arg: 'process:先读文件\n\n🔧 **fs_read** — {"path":"a.ts"}\n\n' },
+      { op: 'update', arg: 'process:先读文件\n\n⏳ 📄 **读取文件** — `a.ts`\n\n' },
     ])
   })
 
@@ -146,8 +149,8 @@ describe('Outbound.handleSessionEvent', () => {
     expect(calls).toEqual([
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:想' },
-      { op: 'update', arg: 'process:想🔧 **fs_read** — {}\n\n' },
-      { op: 'update', arg: 'process:想🔧 **fs_read** — {}\n\n | text:好' },
+      { op: 'update', arg: 'process:想⏳ 📄 **读取文件**\n\n' },
+      { op: 'update', arg: 'process:想⏳ 📄 **读取文件**\n\n | text:好' },
     ])
   })
 
@@ -335,9 +338,9 @@ describe('Outbound.handleSessionEvent', () => {
       { op: 'beginTurn' },
       { op: 'update', arg: 'process:想一' },
       { op: 'update', arg: 'process:想一 | text:你好' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n再想' },
-      { op: 'update', arg: 'process:想一 | text:你好 | process:🔧 **fs_read** — {}\n\n再想 | text:世界' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:⏳ 📄 **读取文件**\n\n' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:⏳ 📄 **读取文件**\n\n再想' },
+      { op: 'update', arg: 'process:想一 | text:你好 | process:⏳ 📄 **读取文件**\n\n再想 | text:世界' },
       { op: 'finalize', arg: 'done' },
     ])
   })
@@ -362,7 +365,7 @@ describe('过程区按 step 切段', () => {
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
       { kind: 'process', content: 'r1', title: '步骤 1 · 思考' },
-      { kind: 'tools', content: '🔧 **shell** — {}\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: '⏳ 💻 **执行命令**\n\n', title: '步骤 1 · 工具调用' },
       { kind: 'process', content: 'r2', title: '步骤 2 · 思考' },
     ])
   })
@@ -380,7 +383,7 @@ describe('过程区按 step 切段', () => {
     outbound.handleAssistantFrame('s1', chunkFrame({ type: 'block-end', index: 0, block: { type: 'reasoning', text: 'r2' } }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'process', content: 'r1🔧 **shell** — {}\n\nr2\n\n' },
+      { kind: 'process', content: 'r1⏳ 💻 **执行命令**\n\nr2\n\n' },
     ])
   })
 })
@@ -400,34 +403,60 @@ describe('tool/result 消费', () => {
     return { type: 'tool/result', data: { turn: 1, step: 1, ...data } }
   }
 
-  test('成功结果：向 tools 段追加 ✅ 行（带工具名）', async () => {
+  test('成功结果：同位置替换为 ✅ 条目（命令成功不展示 stdout）', async () => {
     const { rt, outbound } = setup()
     outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok 1.2KB' }], source: { callId: 'c1' } } }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'tools', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — ok 1.2KB\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: '✅ 💻 **执行命令**\n　执行完成\n\n', title: '步骤 1 · 工具调用' },
     ])
+    expect(rt.turn!.segments[0]!.content).not.toContain('ok 1.2KB')
   })
 
-  test('多行结果折叠空白为单行（不破坏 └ 行缩进与 markdown 结构）', async () => {
+  test('命令成功结果中的多行 stdout 不展示', async () => {
     const { rt, outbound } = setup()
     outbound.handleSessionEvent('s1', result({
       message: { content: [{ type: 'text', text: '  第一行\n\n# 第二行\t末  ' }], source: { callId: 'c1' } },
     }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'tools', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — 第一行 # 第二行 末\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: '✅ 💻 **执行命令**\n　执行完成\n\n', title: '步骤 1 · 工具调用' },
     ])
+    expect(rt.turn!.segments[0]!.content).not.toContain('第一行')
   })
 
-  test('失败结果：❌ 行并按 toolResultMaxChars 截断', async () => {
+  test('命令非零退出标记（isError=false）也渲染失败并显示退出码', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', result({
+      message: { content: [{ type: 'text', text: 'failing\n[exit code: 3]' }], isError: false, source: { callId: 'c1' } },
+    }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '❌ 💻 **执行命令**\n　退出码 3\n\n', title: '步骤 1 · 工具调用' },
+    ])
+    expect(rt.turn!.toolCalls!.get('c1')!.status).toBe('error')
+  })
+
+  test('命令非零退出标记在展示截断时仍显示退出码', async () => {
+    const { rt, outbound } = setup({ toolResultMaxChars: 5 })
+    outbound.handleSessionEvent('s1', result({
+      message: { content: [{ type: 'text', text: 'failing body before marker\n[exit code: 3]' }], isError: false, source: { callId: 'c1' } },
+    }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '❌ 💻 **执行命令**\n　退出码 3\n\n', title: '步骤 1 · 工具调用' },
+    ])
+    expect(rt.turn!.segments[0]!.content).not.toContain('failing')
+  })
+
+  test('失败结果：❌ 条目并按 toolResultMaxChars 截断', async () => {
     const { rt, outbound } = setup()
     outbound.handleSessionEvent('s1', result({
       message: { content: [{ type: 'text', text: 'x'.repeat(250) }], isError: true, source: { callId: 'c1' } },
     }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'tools', content: `🔧 **shell** — {}\n\n　└ ❌ **shell** — ${'x'.repeat(200)}…\n\n`, title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: `❌ 💻 **执行命令**\n　${'x'.repeat(200)}…\n\n`, title: '步骤 1 · 工具调用' },
     ])
   })
 
@@ -435,12 +464,12 @@ describe('tool/result 消费', () => {
     const ok = setup()
     ok.outbound.handleSessionEvent('s1', result({ message: { content: [], source: { callId: 'c1' } } }))
     await drain(ok.rt)
-    expect(ok.rt.turn!.segments[0]!.content).toContain('　└ ✅ **shell** — 执行完成')
+    expect(ok.rt.turn!.segments[0]!.content).toBe('✅ 💻 **执行命令**\n　执行完成\n\n')
 
     const failed = setup()
     failed.outbound.handleSessionEvent('s1', result({ message: { content: [], isError: true, source: { callId: 'c1' } } }))
     await drain(failed.rt)
-    expect(failed.rt.turn!.segments[0]!.content).toContain('　└ ❌ **shell** — 执行失败')
+    expect(failed.rt.turn!.segments[0]!.content).toBe('❌ 💻 **执行命令**\n　执行失败\n\n')
   })
 
   test('无 text 块时取 error.reason', async () => {
@@ -450,10 +479,10 @@ describe('tool/result 消费', () => {
       error: { name: 'Error', code: 'FAILED', reason: 'permission denied' },
     }))
     await drain(rt)
-    expect(rt.turn!.segments[0]!.content).toContain('　└ ❌ **shell** — permission denied')
+    expect(rt.turn!.segments[0]!.content).toBe('❌ 💻 **执行命令**\n　permission denied\n\n')
   })
 
-  test('并行工具：结果行按 callId 取正确工具名', async () => {
+  test('并行工具：按 callId 原位更新正确条目（结果乱序不影响归属）', async () => {
     const { rt, outbound } = setup()
     outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c2', name: 'read_file', arguments: '{}' } })
     outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'done' }], source: { callId: 'c2' } } }))
@@ -461,7 +490,7 @@ describe('tool/result 消费', () => {
     expect(rt.turn!.segments).toEqual([
       {
         kind: 'tools',
-        content: '🔧 **shell** — {}\n\n🔧 **read_file** — {}\n\n　└ ✅ **read_file** — done\n\n',
+        content: '⏳ 💻 **执行命令**\n\n✅ 📄 **读取文件**\n　读取完成\n\n',
         title: '步骤 1 · 工具调用',
       },
     ])
@@ -478,18 +507,20 @@ describe('tool/result 消费', () => {
     expect(calls).toHaveLength(updatesBefore)
   })
 
-  test('toolResults=false：结果事件不产出任何行', async () => {
+  test('toolResults=false：仍更新成功状态，但不展示结果详情', async () => {
     const { calls, rt, outbound } = setup({ toolResults: false })
     await drain(rt)
-    const before = rt.turn!.segments.map((s) => ({ ...s }))
     const updatesBefore = calls.length
-    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok' }], source: { callId: 'c1' } } }))
+    outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'SECRET DETAIL' }], source: { callId: 'c1' } } }))
     await drain(rt)
-    expect(rt.turn!.segments).toEqual(before)
-    expect(calls).toHaveLength(updatesBefore)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '✅ 💻 **执行命令**\n　执行完成\n\n', title: '步骤 1 · 工具调用' },
+    ])
+    expect(calls).toHaveLength(updatesBefore + 1)
+    expect(rt.turn!.segments[0]!.content).not.toContain('SECRET DETAIL')
   })
 
-  test('mixed：结果行追加进 process 段（无标题）', async () => {
+  test('mixed：结果原位替换 process 段条目（无标题）', async () => {
     const { calls, reply } = recorder()
     const rt = fakeRuntime(reply)
     const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
@@ -498,9 +529,464 @@ describe('tool/result 消费', () => {
     outbound.handleSessionEvent('s1', result({ message: { content: [{ type: 'text', text: 'ok' }], source: { callId: 'c1' } } }))
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
-      { kind: 'process', content: '🔧 **shell** — {}\n\n　└ ✅ **shell** — ok\n\n' },
+      { kind: 'process', content: '✅ 💻 **执行命令**\n　执行完成\n\n' },
     ])
-    expect(calls[calls.length - 1]).toEqual({ op: 'update', arg: 'process:🔧 **shell** — {}\n\n　└ ✅ **shell** — ok\n\n' })
+    expect(calls[calls.length - 1]).toEqual({ op: 'update', arg: 'process:✅ 💻 **执行命令**\n　执行完成\n\n' })
+  })
+})
+
+describe('工具条目登记与原位状态更新', () => {
+  function setup() {
+    const { calls, reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    return { calls, rt, outbound }
+  }
+
+  function callEvent(callId: string, name: string, args: unknown, step = 1) {
+    return {
+      type: 'tool/call',
+      data: { turn: 1, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+    }
+  }
+
+  function resultEvent(callId: string, text: string, isError = false) {
+    return {
+      type: 'tool/result',
+      data: {
+        turn: 1,
+        step: 1,
+        message: { content: text === '' ? [] : [{ type: 'text', text }], isError, source: { callId } },
+      },
+    }
+  }
+
+  test('并行调用：结果按相反顺序返回不同长度，两次替换互不破坏，后续 reasoning 原样保留', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'shell', { command: 'pnpm test' }))
+    outbound.handleSessionEvent('s1', resultEvent('c2', 'second result with a longer body'))
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'ok'))
+
+    const entry1 = '✅ 📄 **读取文件** — `a.ts`\n　读取完成\n\n'
+    const entry2 = '✅ 💻 **执行命令** — `pnpm test`\n　执行完成\n\n'
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: entry1 + entry2 }])
+    expect(rt.turn!.segments[0]!.content).not.toContain('second result with a longer body')
+    const tracked = rt.turn!.toolCalls!
+    expect(tracked.get('c1')).toMatchObject({ segmentIndex: 0, start: 0, end: entry1.length, status: 'success' })
+    expect(tracked.get('c2')).toMatchObject({ segmentIndex: 0, start: entry1.length, end: entry1.length + entry2.length, status: 'success' })
+
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '继续' }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: entry1 + entry2 + '继续' }])
+  })
+
+  test('同段后序条目在负长度差替换后仍可原位更新，尾随 reasoning 不被破坏', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls', cwd: 'packages/toolkit/nested/deep' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'read', { path: 'b.ts' }))
+
+    const c1Running = '⏳ 💻 **执行命令** — `ls`\n　工作目录：packages/toolkit/nested/deep\n\n'
+    const c1Terminal = '✅ 💻 **执行命令** — `ls`\n　执行完成\n\n'
+    const c2Running = '⏳ 📄 **读取文件** — `b.ts`\n\n'
+    const c2Terminal = '✅ 📄 **读取文件** — `b.ts`\n　读取完成\n\n'
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: c1Running + c2Running }])
+    expect(c1Terminal.length).toBeLessThan(c1Running.length)
+
+    const beforeShrink = rt.turn!.segments[0]!.content.length
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'ok'))
+    const afterShrink = rt.turn!.segments[0]!.content.length
+    expect(afterShrink).toBeLessThan(beforeShrink)
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: c1Terminal + c2Running }])
+    expect(rt.turn!.toolCalls!.get('c2')).toMatchObject({
+      segmentIndex: 0,
+      start: c1Terminal.length,
+      end: c1Terminal.length + c2Running.length,
+      status: 'running',
+    })
+
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '尾部思考' }))
+    outbound.handleSessionEvent('s1', resultEvent('c2', 'done'))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: c1Terminal + c2Terminal + '尾部思考' }])
+    expect(rt.turn!.toolCalls!.get('c2')).toMatchObject({
+      segmentIndex: 0,
+      start: c1Terminal.length,
+      end: c1Terminal.length + c2Terminal.length,
+      status: 'success',
+    })
+  })
+
+  test('已知工具成功结果只显示类别完成语，不展示文件/搜索/抓取/委派正文', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'src/a.ts' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'grep', { pattern: 'SECRET' }))
+    outbound.handleSessionEvent('s1', callEvent('c3', 'web_fetch', { url: 'https://example.com/report' }))
+    outbound.handleSessionEvent('s1', callEvent('c4', 'team_delegate', {
+      role: 'reviewer', description: '检查出站实现', prompt: '请完整检查并输出子会话报告。'.repeat(5),
+    }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'export const FILE_BODY_SECRET = 1'))
+    outbound.handleSessionEvent('s1', resultEvent('c2', 'src/a.ts:1:FILE_BODY_SECRET'))
+    outbound.handleSessionEvent('s1', resultEvent('c3', '<html>FETCHED_BODY_SECRET</html>'))
+    outbound.handleSessionEvent('s1', resultEvent('c4', 'DELEGATE_REPORT_SECRET：子会话完整报告'))
+    await drain(rt)
+
+    const content = rt.turn!.segments[0]!.content
+    expect(content).toContain('读取完成')
+    expect(content).toContain('搜索完成')
+    expect(content).toContain('抓取完成')
+    expect(content).toContain('委派完成')
+    expect(content).toContain('reviewer · 检查出站实现')
+    for (const leaked of ['FILE_BODY_SECRET', 'FETCHED_BODY_SECRET', 'DELEGATE_REPORT_SECRET', '请完整检查']) {
+      expect(content).not.toContain(leaked)
+    }
+  })
+
+  test('思考→工具→思考→连续工具：相邻过程内容合并，跨中途 text 不重排', async () => {
+    const { rt, outbound } = setup()
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '想一' }))
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '想二' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'read', { path: 'b.ts' }, 2))
+    outbound.handleSessionEvent('s1', callEvent('c3', 'shell', { command: 'ls' }, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 1, text: '正文' }))
+    outbound.handleSessionEvent('s1', callEvent('c4', 'read', { path: 'c.ts' }, 3))
+    await drain(rt)
+
+    const e1 = '⏳ 📄 **读取文件** — `a.ts`\n\n'
+    const e2 = '⏳ 📄 **读取文件** — `b.ts`\n\n'
+    const e3 = '⏳ 💻 **执行命令** — `ls`\n\n'
+    const e4 = '⏳ 📄 **读取文件** — `c.ts`\n\n'
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: `想一${e1}想二${e2}${e3}` },
+      { kind: 'text', content: '正文' },
+      { kind: 'process', content: e4 },
+    ])
+  })
+
+  test('未知 callId 的 result 不新增内容、不产生 update', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    await drain(rt)
+    const before = rt.turn!.segments.map((s) => ({ ...s }))
+    const updatesBefore = calls.length
+    outbound.handleSessionEvent('s1', resultEvent('ghost', 'orphan'))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual(before)
+    expect(calls).toHaveLength(updatesBefore)
+  })
+
+  test('已完成 callId 的重复 result 不重复更新', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'ok'))
+    await drain(rt)
+    const before = rt.turn!.segments.map((s) => ({ ...s }))
+    const updatesBefore = calls.length
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'boom', true))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual(before)
+    expect(calls).toHaveLength(updatesBefore)
+    expect(rt.turn!.toolCalls!.get('c1')!.status).toBe('success')
+  })
+
+  test('重复 callId 的 call 不覆盖既有完成状态、不制造重复条目', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', 'ok'))
+    await drain(rt)
+    const before = rt.turn!.segments.map((s) => ({ ...s }))
+    const updatesBefore = calls.length
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'rm -rf /' }))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual(before)
+    expect(calls).toHaveLength(updatesBefore)
+    expect(rt.turn!.toolCalls!.get('c1')).toMatchObject({ status: 'success', call: { name: 'read' } })
+  })
+
+  test('ask_user_question 与 exit_plan_mode 不登记条目，其结果不新增内容', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('q1', 'ask_user_question', { question: 'q' }))
+    outbound.handleSessionEvent('s1', callEvent('q2', 'exit_plan_mode', { plan: 'p' }))
+    outbound.handleSessionEvent('s1', resultEvent('q1', 'answered'))
+    outbound.handleSessionEvent('s1', resultEvent('q2', 'approved'))
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([])
+    expect(calls).toEqual([])
+    expect(rt.turn!.toolCalls?.size ?? 0).toBe(0)
+  })
+})
+
+describe('迟到结果、取消与配置兼容', () => {
+  function setup(display: Partial<typeof DEFAULT_PROCESS_DISPLAY> = {}) {
+    const { calls, reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined, 500, undefined, undefined,
+      { ...DEFAULT_PROCESS_DISPLAY, ...display })
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    return { calls, rt, outbound }
+  }
+
+  function callEvent(callId: string, name: string, args: unknown, step = 1) {
+    return {
+      type: 'tool/call',
+      data: { turn: 1, step, callId, name, arguments: typeof args === 'string' ? args : JSON.stringify(args) },
+    }
+  }
+
+  function resultEvent(
+    callId: string,
+    options: { text?: string; isError?: boolean; reason?: string; step?: number } = {},
+  ) {
+    const { text = '', isError = false, reason, step = 1 } = options
+    return {
+      type: 'tool/result',
+      data: {
+        turn: 1,
+        step,
+        message: { content: text === '' ? [] : [{ type: 'text', text }], isError, source: { callId } },
+        ...(reason !== undefined ? { error: { name: 'Error', reason } } : {}),
+      },
+    }
+  }
+
+  test('迟到结果落在历史段：保留旧调用条目，仅在当前过程尾段追加一条短终态 notice，正文不变', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: '正文' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok' }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '⏳ 💻 **执行命令** — `ls`\n\n' },
+      { kind: 'text', content: '正文' },
+      { kind: 'process', content: '✅ 执行完成 · `ls`\n\n' },
+    ])
+    expect(rt.turn!.toolCalls!.get('c1')!.status).toBe('success')
+    expect(calls[calls.length - 1]).toEqual({
+      op: 'update',
+      arg: 'process:⏳ 💻 **执行命令** — `ls`\n\n | text:正文 | process:✅ 执行完成 · `ls`\n\n',
+    })
+  })
+
+  test('split 迟到结果：历史目标段与标题不变，notice 并入当前 step 的 tools 尾段', async () => {
+    const { rt, outbound } = setup({ mode: 'split' })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }, 1))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r2' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'read', { path: 'b.ts' }, 2))
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok', step: 1 }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '⏳ 💻 **执行命令** — `ls`\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: 'r2', title: '步骤 2 · 思考' },
+      {
+        kind: 'tools',
+        content: '⏳ 📄 **读取文件** — `b.ts`\n\n✅ 执行完成 · `ls`\n\n',
+        title: '步骤 2 · 工具调用',
+      },
+    ])
+    expect(rt.turn!.segments.some((segment) => segment.title === '步骤 1 · 工具调用' && segment !== rt.turn!.segments[0])).toBe(false)
+    expect(rt.turn!.toolCalls!.get('c1')!.status).toBe('success')
+    expect(rt.turn!.toolCalls!.get('c2')!.status).toBe('running')
+  })
+
+  test('split 迟到结果：当前尾段是 process 时，notice 使用当前 step 而不是旧结果 step', async () => {
+    const { rt, outbound } = setup({ mode: 'split' })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }, 1))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r2' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok', step: 1 }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '⏳ 💻 **执行命令** — `ls`\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: 'r2', title: '步骤 2 · 思考' },
+      { kind: 'tools', content: '✅ 执行完成 · `ls`\n\n', title: '步骤 2 · 工具调用' },
+    ])
+  })
+
+  test('split 迟到结果：当前尾段是 text 时，notice 使用正文所在的当前 step', async () => {
+    const { rt, outbound } = setup({ mode: 'split' })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }, 1))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: '正文' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok', step: 1 }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '⏳ 💻 **执行命令** — `ls`\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'text', content: '正文' },
+      { kind: 'tools', content: '✅ 执行完成 · `ls`\n\n', title: '步骤 2 · 工具调用' },
+    ])
+  })
+
+  test('split 迟到结果：reconcileProcess 新建的 process 尾段使用当前 step 而非陈旧 processStep', async () => {
+    const { rt, outbound } = setup({ mode: 'split' })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'r1' }))
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }, 1))
+    outbound.handleSessionEvent('s1', {
+      type: 'assistant/message',
+      data: { turn: 1, step: 2, message: { content: [{ type: 'reasoning', text: 'r2' }] } },
+    })
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok', step: 1 }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: 'r1', title: '步骤 1 · 思考' },
+      { kind: 'tools', content: '⏳ 💻 **执行命令** — `ls`\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'process', content: 'r2\n\n' },
+      { kind: 'tools', content: '✅ 执行完成 · `ls`\n\n', title: '步骤 2 · 工具调用' },
+    ])
+  })
+
+  test('split 迟到结果：assistant/message 仅正文新建 text 尾段时，notice 使用该正文 step', async () => {
+    const { rt, outbound } = setup({ mode: 'split' })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'ls' }, 1))
+    outbound.handleSessionEvent('s1', {
+      type: 'assistant/message',
+      data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: '正文' }] } },
+    })
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'ok', step: 1 }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'tools', content: '⏳ 💻 **执行命令** — `ls`\n\n', title: '步骤 1 · 工具调用' },
+      { kind: 'text', content: '正文' },
+      { kind: 'tools', content: '✅ 执行完成 · `ls`\n\n', title: '步骤 2 · 工具调用' },
+    ])
+  })
+
+  test('aborted：同一尾段两个 running 项依次定格，后序条目偏移同步更新', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'read', { path: 'b.ts' }))
+    await drain(rt)
+    const [firstTracked, secondTracked] = [...rt.turn!.toolCalls!.values()]
+    outbound.handleSessionEvent('s1', { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } })
+    await drain(rt)
+
+    const first = '— 📄 **读取文件** — `a.ts`\n　已取消\n\n'
+    const second = '— 📄 **读取文件** — `b.ts`\n　已取消\n\n'
+    const content = first + second
+    expect(calls[calls.length - 2]).toEqual({ op: 'update', arg: `process:${content}` })
+    expect(calls[calls.length - 1]).toEqual({ op: 'finalize', arg: 'cancelled' })
+    expect(firstTracked).toMatchObject({ start: 0, end: first.length, status: 'cancelled' })
+    expect(secondTracked).toMatchObject({ start: first.length, end: content.length, status: 'cancelled' })
+  })
+
+  for (const kind of ['aborted', 'interrupted']) {
+    test(`turn/end ${kind}：当前尾段 running 定格为已取消，update 先于 finalize`, async () => {
+      const { calls, rt, outbound } = setup()
+      outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+      await drain(rt)
+      const tracked = rt.turn!.toolCalls!.get('c1')!
+      outbound.handleSessionEvent('s1', { type: 'turn/end', data: { turn: 1, reason: { kind } } })
+      await drain(rt)
+
+      expect(tracked.status).toBe('cancelled')
+      expect(calls[calls.length - 2]).toEqual({
+        op: 'update',
+        arg: 'process:— 📄 **读取文件** — `a.ts`\n　已取消\n\n',
+      })
+      expect(calls[calls.length - 1]).toEqual({ op: 'finalize', arg: 'cancelled' })
+    })
+  }
+
+  for (const reason of [{ kind: 'completed' }, { kind: 'error', error: { message: 'boom' } }]) {
+    test(`turn/end ${reason.kind}：不把 running 伪造成终态`, async () => {
+      const { calls, rt, outbound } = setup()
+      outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+      await drain(rt)
+      const tracked = rt.turn!.toolCalls!.get('c1')!
+      const updatesBefore = calls.filter((call) => call.op === 'update').length
+      outbound.handleSessionEvent('s1', { type: 'turn/end', data: { turn: 1, reason } })
+      await drain(rt)
+
+      expect(tracked.status).toBe('running')
+      expect(calls.filter((call) => call.op === 'update')).toHaveLength(updatesBefore)
+    })
+  }
+
+  test('aborted 仅定格当前尾段，历史段 running 保持原状且不追加旧卡更新', async () => {
+    const { calls, rt, outbound } = setup()
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: '正文' }))
+    outbound.handleSessionEvent('s1', callEvent('c2', 'read', { path: 'b.ts' }, 2))
+    await drain(rt)
+    const historical = rt.turn!.toolCalls!.get('c1')!
+    const tail = rt.turn!.toolCalls!.get('c2')!
+    const updatesBefore = calls.filter((call) => call.op === 'update').length
+    outbound.handleSessionEvent('s1', { type: 'turn/end', data: { turn: 1, reason: { kind: 'aborted' } } })
+    await drain(rt)
+
+    expect(historical.status).toBe('running')
+    expect(tail.status).toBe('cancelled')
+    expect(calls.filter((call) => call.op === 'update')).toHaveLength(updatesBefore + 1)
+    expect(calls[calls.length - 2]).toEqual({
+      op: 'update',
+      arg: 'process:⏳ 📄 **读取文件** — `a.ts`\n\n | text:正文 | process:— 📄 **读取文件** — `b.ts`\n　已取消\n\n',
+    })
+    expect(calls[calls.length - 1]).toEqual({ op: 'finalize', arg: 'cancelled' })
+  })
+
+  test('toolResults=false：失败结果仍更新状态，但 result text/reason 不泄露', async () => {
+    const { rt, outbound } = setup({ toolResults: false })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'false' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', {
+      text: 'SECRET DETAIL', isError: true, reason: 'SECRET REASON',
+    }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '❌ 💻 **执行命令** — `false`\n　执行失败\n\n' },
+    ])
+    expect(rt.turn!.segments[0]!.content).not.toContain('SECRET')
+  })
+
+  test('toolResults=false：历史段迟到失败结果的 notice 也不泄露 reason/text', async () => {
+    const { rt, outbound } = setup({ toolResults: false })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'shell', { command: 'false' }))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: '正文' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', {
+      text: 'SECRET DETAIL', isError: true, reason: 'SECRET REASON',
+    }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '⏳ 💻 **执行命令** — `false`\n\n' },
+      { kind: 'text', content: '正文' },
+      { kind: 'process', content: '❌ 执行失败 · `false`\n\n' },
+    ])
+    expect(rt.turn!.segments[2]!.content).not.toContain('SECRET')
+  })
+
+  test('toolResults=false：历史段迟到成功结果只更新状态，不展示 detail', async () => {
+    const { rt, outbound } = setup({ toolResults: false })
+    outbound.handleSessionEvent('s1', callEvent('c1', 'read', { path: 'a.ts' }))
+    outbound.handleAssistantFrame('s1', startFrame(1, 2))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 0, text: '正文' }))
+    outbound.handleSessionEvent('s1', resultEvent('c1', { text: 'SECRET FILE CONTENT' }))
+    await drain(rt)
+
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '⏳ 📄 **读取文件** — `a.ts`\n\n' },
+      { kind: 'text', content: '正文' },
+      { kind: 'process', content: '✅ 读取完成 · `a.ts`\n\n' },
+    ])
+    expect(rt.turn!.segments[2]!.content).not.toContain('SECRET')
+    expect(rt.turn!.toolCalls!.get('c1')!.status).toBe('success')
   })
 })
 
@@ -546,7 +1032,7 @@ describe('assistant/message 过程区对账', () => {
     await drain(rt)
     expect(rt.turn!.segments).toEqual([
       { kind: 'text', content: 'A' },
-      { kind: 'process', content: '🔧 **fs_read** — {}\n\n想全\n\n' },
+      { kind: 'process', content: '⏳ 📄 **读取文件**\n\n想全\n\n' },
     ])
   })
 

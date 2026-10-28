@@ -42,7 +42,7 @@ export interface RuntimeDeps {
   approvalTimeoutMs?: number
   /** 过程区展示模式（缺省 mixed；见 Config feishu.processPanelMode）。 */
   processPanelMode?: 'mixed' | 'split'
-  /** 是否消费工具结果行（缺省 true；见 Config feishu.toolResults）。 */
+  /** 是否展示工具结果详情（缺省 true；false 仍更新成功/失败状态，只是不附加 result text/reason；见 Config feishu.toolResults）。 */
   toolResults?: boolean
   /** 工具结果摘要截断字符数（缺省 200；见 Config feishu.toolResultMaxChars）。 */
   toolResultMaxChars?: number

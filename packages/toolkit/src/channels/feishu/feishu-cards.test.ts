@@ -445,6 +445,31 @@ describe('关流后全量重放（replace op）', () => {
     })
   })
 
+  test('语义工具条目：process 面板仍默认收起、静态标题不变，关流重放原样保留', () => {
+    const entry = '✅ 💻 **执行命令** — `pnpm test`\n　Tests 147 passed\n\n❌ 📄 **读取文件** — `src/a.ts`\n　permission denied\n\n'
+    const panel = JSON.parse(buildSegmentJson('process', 'seg_9', entry)) as {
+      expanded: boolean
+      header: { title: { content: string } }
+      elements: Array<{ content: string }>
+    }
+    expect(panel.expanded).toBe(false)
+    expect(panel.header.title.content).toBe('思考与工具调用过程')
+    expect(panel.elements[0]!.content).toBe(entry)
+
+    const json = buildClosedCardJson(
+      [{ segIndex: 0, elementId: 'seg_9', kind: 'process', base: 0, len: entry.length }],
+      [{ kind: 'process', content: entry }],
+      undefined,
+      '✅ 输出完成',
+      PROC,
+    )
+    const card = JSON.parse(json) as { body: { elements: Array<{ tag: string; expanded?: boolean; header?: { title: { content: string } }; elements: Array<{ content: string }> }> } }
+    expect(card.body.elements[0]!.tag).toBe('collapsible_panel')
+    expect(card.body.elements[0]!.expanded).toBe(false)
+    expect(card.body.elements[0]!.header!.title.content).toBe('思考与工具调用过程')
+    expect(card.body.elements[0]!.elements[0]!.content).toBe(entry)
+  })
+
   test('封闭 text 段后续增长：重建仍按已提交长度切片，不越界整段', () => {
     // Flush A：段一 'AB' 提交后因 process 段跟随而封闭（cardSegs 钉住 len=2），段二为尾段
     const a = planSync(initialStreamState(), [text('AB'), proc('思考')], MAX, PROC, STEP)

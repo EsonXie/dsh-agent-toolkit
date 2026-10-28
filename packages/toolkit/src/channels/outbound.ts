@@ -2,7 +2,8 @@
 import type { AssistantStreamFrame } from '@deepseek-ai/dsh-agent'
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { TurnSegment, TurnStatus, DebugSink } from './channel.ts'
-import type { SessionRuntime } from './ports.ts'
+import type { SessionRuntime, TrackedToolCall } from './ports.ts'
+import { formatToolCall, formatToolResult, formatToolResultNotice, isInteractiveTool, resolveToolResultStatus, type ToolCallView, type ToolResultView } from './tool-presenter.ts'
 
 /** 窄化的事件信封：核心只读 type/data。 */
 export interface SessionEventLike {
@@ -34,14 +35,11 @@ export function lastTextOf(content: readonly unknown[]): string {
   return texts.length === 0 ? '' : texts[texts.length - 1]!
 }
 
-/** 工具调用参数摘要最大字符数。 */
-export const TOOL_ARGS_MAX_CHARS = 120
-
 /** 过程区展示选项（Config feishu.processPanelMode/toolResults/toolResultMaxChars 的归一化视图）。 */
 export interface ProcessDisplayOptions {
   /** mixed = reasoning 与工具行同进过程段；split = 工具行独立成段。 */
   mode: 'mixed' | 'split'
-  /** 是否消费 tool/result 追加工具结果行。 */
+  /** 是否展示工具结果详情（状态更新不受影响）。 */
   toolResults: boolean
   /** 工具结果摘要截断字符数。 */
   toolResultMaxChars: number
@@ -75,15 +73,14 @@ export function reconcileTrailingText(segments: TurnSegment[], authoritative: st
   return true
 }
 
-/** （保留供测试）从组装消息提取过程输出：reasoning 全文 + tool_call 摘要行（段落间空行分隔）。 */
+/** （保留供测试）从组装消息提取过程输出：reasoning 全文 + 语义工具条目（段落间空行分隔）。 */
 export function processOf(content: readonly unknown[]): string {
   const parts: string[] = []
   for (const b of content as readonly { type?: unknown; text?: unknown; name?: unknown; arguments?: unknown }[]) {
     if (b.type === 'reasoning' && typeof b.text === 'string' && b.text.length > 0) {
       parts.push(b.text)
-    } else if (b.type === 'tool_call' && typeof b.name === 'string') {
-      const args = typeof b.arguments === 'string' ? b.arguments : JSON.stringify(b.arguments ?? {})
-      parts.push(`🔧 **${b.name}** — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}`)
+    } else if (b.type === 'tool_call' && typeof b.name === 'string' && !isInteractiveTool(b.name)) {
+      parts.push(formatToolCall({ name: b.name, arguments: b.arguments }))
     }
   }
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n\n`
@@ -101,7 +98,7 @@ export type ProcessReconcileResult = 'replaced' | 'appended' | 'kept' | 'skipped
  * - 多过程段（reasoning/正文交错）：无法定位权威归属，保守不动。
  */
 export function reconcileProcess(
-  turn: { segments: TurnSegment[]; attemptStep?: number; attemptProcessBase?: { seg: number; len: number } },
+  turn: { segments: TurnSegment[]; attemptStep?: number; processStep?: number; attemptProcessBase?: { seg: number; len: number } },
   step: number,
   authoritative: string,
 ): ProcessReconcileResult {
@@ -109,6 +106,7 @@ export function reconcileProcess(
   const base = turn.attemptProcessBase
   if (turn.attemptStep !== step || base === undefined) {
     appendToSegments(turn.segments, 'process', authoritative)
+    turn.processStep = step
     return 'appended'
   }
   const segments = turn.segments
@@ -123,6 +121,7 @@ export function reconcileProcess(
   }
   if (locations.length === 0) {
     appendToSegments(segments, 'process', authoritative)
+    turn.processStep = step
     return 'appended'
   }
   if (locations.length > 1) return 'skipped-multi'
@@ -130,6 +129,7 @@ export function reconcileProcess(
   const target = segments[seg]!
   if (target.content.slice(from) === authoritative) return 'kept'
   target.content = target.content.slice(0, from) + authoritative
+  turn.processStep = step
   return 'replaced'
 }
 
@@ -206,6 +206,7 @@ export class Outbound {
       } else if (authoritative !== '') {
         // 本 step 正文一帧没应用（start 帧丢/帧全丢）：append 新段补回，不篡改已显示内容。
         appendToSegments(turn.segments, 'text', authoritative)
+        turn.lastTextStep = step
         result = 'appended'
       } else {
         result = 'skipped-empty'
@@ -227,33 +228,49 @@ export class Outbound {
     if (event.type === 'tool/call') {
       const turn = rt.turn
       if (turn === undefined || turn.n !== (event.data.turn as number)) return
-      const name = event.data.name as string
-      const callId = event.data.callId as string
-      turn.toolNames ??= new Map()
-      turn.toolNames.set(callId, name)
-      const args = typeof event.data.arguments === 'string' ? event.data.arguments : JSON.stringify(event.data.arguments ?? {})
-      const line = `🔧 **${name}** — ${truncateDetail(args, TOOL_ARGS_MAX_CHARS)}\n\n`
-      this.appendKind(turn, this.toolSegmentKind(), event.data.step as number, line)
+      const name = event.data.name
+      const callId = event.data.callId
+      if (typeof name !== 'string' || typeof callId !== 'string' || callId === '') return
+      if (isInteractiveTool(name)) return
+      turn.toolCalls ??= new Map()
+      if (turn.toolCalls.has(callId)) return
+      const call: ToolCallView = { name, arguments: event.data.arguments }
+      const range = this.appendKind(turn, this.toolSegmentKind(), event.data.step as number, `${formatToolCall(call)}\n\n`)
+      turn.toolCalls.set(callId, { call, segmentIndex: range.segmentIndex, start: range.start, end: range.end, status: 'running' })
       this.updateSegments(rt, turn)
       return
     }
 
     if (event.type === 'tool/result') {
-      if (!this.processDisplay.toolResults) return
       const turn = rt.turn
       if (turn === undefined || turn.n !== (event.data.turn as number)) return
       const message = event.data.message as { content?: readonly unknown[]; isError?: unknown; source?: { callId?: unknown } } | undefined
       const callId = message?.source?.callId
-      const name = (typeof callId === 'string' ? turn.toolNames?.get(callId) : undefined) ?? '工具'
+      if (typeof callId !== 'string') return
+      const toolCalls = turn.toolCalls
+      if (toolCalls === undefined) return
+      const tracked = toolCalls.get(callId)
+      if (tracked === undefined || tracked.status !== 'running') return
       const reason = (event.data.error as { reason?: unknown } | undefined)?.reason
-      // 摘要压成单行：结果正文可能多行/带标题与表格语法，换行会破坏「　└ …」行的缩进与 markdown 结构。
-      const text = (textOf(message?.content ?? []) || (typeof reason === 'string' ? reason : '')).replace(/\s+/g, ' ').trim()
-      const isError = message?.isError === true
-      const summary = text === ''
-        ? (isError ? '执行失败' : '执行完成')
-        : truncateDetail(text, this.processDisplay.toolResultMaxChars)
-      const line = `　└ ${isError ? '❌' : '✅'} **${name}** — ${summary}\n\n`
-      this.appendKind(turn, this.toolSegmentKind(), event.data.step as number, line)
+      const resultView: ToolResultView = {
+        status: message?.isError === true ? 'error' : 'success',
+        text: textOf(message?.content ?? []) || (typeof reason === 'string' ? reason : ''),
+        reason: typeof reason === 'string' ? reason : undefined,
+        showDetail: this.processDisplay.toolResults,
+        maxChars: this.processDisplay.toolResultMaxChars,
+      }
+      const status = resolveToolResultStatus(tracked.call, resultView)
+      resultView.status = status
+      // 历史段（非 runtime 尾段）无法经现有卡片同步原位更新：保留旧条目，当前过程尾段追加一次短终态提示。
+      if (tracked.segmentIndex !== turn.segments.length - 1) {
+        tracked.status = status
+        const step = this.currentTailGroupStep(turn) ?? (event.data.step as number)
+        this.appendKind(turn, this.toolSegmentKind(), step, `${formatToolResultNotice(tracked.call, resultView)}\n\n`)
+        this.updateSegments(rt, turn)
+        return
+      }
+      if (!this.replaceTrackedEntry(turn, tracked, `${formatToolResult(tracked.call, resultView)}\n\n`)) return
+      tracked.status = status
       this.updateSegments(rt, turn)
       return
     }
@@ -267,6 +284,8 @@ export class Outbound {
       const reason = event.data.reason as TurnEndReasonLike
       const status = mapTurnEnd(reason)
       const detail = errorDetailOf(reason, this.maxErrorDetailChars)
+      // aborted/interrupted：仅定格当前尾段 running 项；update 先于 finalize 排入同一出站链。
+      if (status === 'cancelled') this.cancelRunningInTail(rt, turn)
       this.enqueue(rt, async () => {
         // 有卡定格；无卡但有错误 detail 时也要调 finalize（渠道降级为文本送出）。
         if ((turn.began || detail !== undefined) && rt.reply !== undefined) await rt.reply.finalize(status, detail)
@@ -325,27 +344,85 @@ export class Outbound {
     return this.processDisplay.mode === 'split' ? 'tools' : 'process'
   }
 
+  /** 原位替换已登记条目的字符区间，并同步调整同段位于其后的条目偏移。 */
+  private replaceTrackedEntry(
+    turn: NonNullable<SessionRuntime['turn']>,
+    tracked: TrackedToolCall,
+    entry: string,
+  ): boolean {
+    const segment = turn.segments[tracked.segmentIndex]
+    if (segment === undefined) return false
+    const originalStart = tracked.start
+    segment.content = segment.content.slice(0, tracked.start) + entry + segment.content.slice(tracked.end)
+    const delta = entry.length - (tracked.end - tracked.start)
+    tracked.end = tracked.start + entry.length
+    for (const other of turn.toolCalls?.values() ?? []) {
+      if (other === tracked || other.segmentIndex !== tracked.segmentIndex) continue
+      if (other.start <= originalStart) continue
+      other.start += delta
+      other.end += delta
+    }
+    return true
+  }
+
+  /** aborted/interrupted 取消定格：只处理当前尾段 running 项，历史条目不重建旧卡。 */
+  private cancelRunningInTail(rt: SessionRuntime, turn: NonNullable<SessionRuntime['turn']>): void {
+    const tailIndex = turn.segments.length - 1
+    if (tailIndex < 0) return
+    let changed = false
+    for (const tracked of turn.toolCalls?.values() ?? []) {
+      if (tracked.status !== 'running' || tracked.segmentIndex !== tailIndex) continue
+      const entry = `${formatToolResult(tracked.call, {
+        status: 'cancelled',
+        showDetail: false,
+        maxChars: this.processDisplay.toolResultMaxChars,
+      })}\n\n`
+      if (!this.replaceTrackedEntry(turn, tracked, entry)) continue
+      tracked.status = 'cancelled'
+      changed = true
+    }
+    if (changed) this.updateSegments(rt, turn)
+  }
+
+  /** 当前尾过程/工具/正文组的归属 step；无尾段时返回 undefined（调用方回退事件 step）。 */
+  private currentTailGroupStep(turn: NonNullable<SessionRuntime['turn']>): number | undefined {
+    const tail = turn.segments[turn.segments.length - 1]
+    if (tail === undefined) return undefined
+    if (tail.kind === 'process') return turn.processStep
+    if (tail.kind === 'tools') return turn.toolsStep
+    if (tail.kind === 'text') return turn.lastTextStep
+    return undefined
+  }
+
   /**
    * 向 process/tools 段追加内容：mixed 模式仅按尾段同类合并（整 turn 单面板，不按 step 切）；
    * split 模式还要求归属同一 step 才合并，否则新开段并写标题 `步骤 N · 思考/工具调用`。title 只在建段时写一次。
+   * 返回追加文本在 runtime segment 原文中的区间（工具条目原位替换的定位依据）。
    */
   private appendKind(
     turn: NonNullable<SessionRuntime['turn']>,
     kind: 'process' | 'tools',
     step: number,
     text: string,
-  ): void {
+  ): { segmentIndex: number; start: number; end: number } {
     const tail = turn.segments[turn.segments.length - 1]
     const kindStep = kind === 'process' ? turn.processStep : turn.toolsStep
     const sameRun = this.processDisplay.mode === 'mixed' || kindStep === step
+    let segmentIndex: number
+    let start: number
     if (tail !== undefined && tail.kind === kind && sameRun) {
+      segmentIndex = turn.segments.length - 1
+      start = tail.content.length
       tail.content += text
     } else {
       const title = this.processDisplay.mode === 'split' ? `步骤 ${step} · ${kind === 'process' ? '思考' : '工具调用'}` : undefined
+      segmentIndex = turn.segments.length
+      start = 0
       turn.segments.push(title === undefined ? { kind, content: text } : { kind, content: text, title })
     }
     if (kind === 'process') turn.processStep = step
     else turn.toolsStep = step
+    return { segmentIndex, start, end: start + text.length }
   }
 
   /** 流式 chunk → 段：text-delta → text、reasoning-delta → process、reasoning block-end → 过程段段落分隔；其余不消费返回 false。 */

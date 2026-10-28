@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
 import type { FeishuApi } from './api.ts'
 import { ImageResolver, IMAGE_UPLOAD_MAX_BYTES, sanitizeSegments, sanitizeText, stripImages, type ImageLookup, type ImageResolution } from './images.ts'
+import { formatToolCall, formatToolResult } from '../tool-presenter.ts'
 
 const ready: ImageLookup = () => ({ status: 'ready', imgKey: 'img_v3_ok' })
 const pending: ImageLookup = () => ({ status: 'pending' })
@@ -48,6 +49,18 @@ describe('sanitizeText', () => {
   test('同段多图各自独立转换', () => {
     expect(sanitizeText('![a](1.png) 中 ![b](2.png)', ready)).toBe('![a](img_v3_ok) 中 ![b](img_v3_ok)')
   })
+
+  test('语义工具条目中的参数/结果文本不会被净化为图片', () => {
+    const entry = formatToolCall({ name: 'read', arguments: '{"path":"![x](secret.png)"}' })
+    expect(entry).not.toContain('![x](')
+    expect(sanitizeText(entry, ready)).toBe(entry)
+    const result = formatToolResult(
+      { name: 'mystery_tool', arguments: '{}' },
+      { status: 'success', text: '输出 ![x](evil.png)', showDetail: true, maxChars: 200 },
+    )
+    expect(result).toContain('！［x］（evil.png）')
+    expect(sanitizeText(result, ready)).toBe(result)
+  })
 })
 
 describe('sanitizeSegments', () => {
@@ -63,12 +76,13 @@ describe('sanitizeSegments', () => {
   })
 
   test('保留 kind 与 title（split 模式面板标题不丢）', () => {
+    const toolEntry = '⏳ 💻 **执行命令** — `pnpm test`\n　工作目录：packages/toolkit'
     const out = sanitizeSegments([
-      { kind: 'tools', content: '🔧 **shell** — {}', title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: toolEntry, title: '步骤 1 · 工具调用' },
       { kind: 'process', content: '想 ![b](2.png)', title: '步骤 1 · 思考' },
     ], ready)
     expect(out).toEqual([
-      { kind: 'tools', content: '🔧 **shell** — {}', title: '步骤 1 · 工具调用' },
+      { kind: 'tools', content: toolEntry, title: '步骤 1 · 工具调用' },
       { kind: 'process', content: '想 ![b](img_v3_ok)', title: '步骤 1 · 思考' },
     ])
   })

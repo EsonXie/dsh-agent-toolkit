@@ -1,5 +1,6 @@
 /** 核心对宿主 agents 服务 / 绑定表的结构化端口（测试用 fake 注入）。 */
 import type { Disposer, ReplyHandle, TurnSegment } from './channel.ts'
+import type { ToolCallView, ToolVisualStatus } from './tool-presenter.ts'
 
 export interface AgentPort {
   readonly sessionId: string
@@ -74,6 +75,15 @@ export interface SessionCatalogPort {
   list(project: string): Promise<readonly SessionCatalogEntry[]>
 }
 
+/** 一条已登记的工具调用：条目在当前 runtime segment 原文中的区间与视觉状态。 */
+export interface TrackedToolCall {
+  call: ToolCallView
+  segmentIndex: number
+  start: number
+  end: number
+  status: ToolVisualStatus
+}
+
 /** 一个活跃会话的运行时状态（inbound/outbound 共享）。 */
 export interface SessionRuntime {
   readonly botId: string
@@ -98,8 +108,8 @@ export interface SessionRuntime {
     /** 尾 process/tools 段的归属 step（切段合并判定；与尾段 kind 同时匹配才合并）。 */
     processStep?: number
     toolsStep?: number
-    /** 本 turn callId→工具名映射（tool/call 写入，tool/result 读取；turn/end 随 turn 销毁）。 */
-    toolNames?: Map<string, string>
+    /** 本 turn callId→工具调用登记（tool/call 写区间，tool/result 原位替换；turn/end 随 turn 销毁）。 */
+    toolCalls?: Map<string, TrackedToolCall>
     /** 本 attempt 过程区基线（start 帧记录）：reasoning 只可能并入尾过程段或新开段，settle 对账按此区间定位。 */
     attemptProcessBase?: { seg: number; len: number }
     /** 帧统计（frame-stats debug 事件；turn/end 输出后随 turn 销毁）。 */

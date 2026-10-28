@@ -234,7 +234,7 @@ describe('Config 默认值', () => {
     expect(Config({ feishu: { imageUpload: false } }).feishu.imageUpload).toBe(false)
   })
 
-  test('feishu 过程区展示三键：默认 mixed/true/200，显式配置原样保留（非法 mode 由 bots 装配回落）', () => {
+  test('feishu 过程区展示三键：默认 mixed/true/200，显式配置原样保留（toolResults 仅控制结果详情；非法 mode 由 bots 装配回落）', () => {
     expect(Config({}).feishu.processPanelMode).toBe('mixed')
     expect(Config({}).feishu.toolResults).toBe(true)
     expect(Config({}).feishu.toolResultMaxChars).toBe(200)
