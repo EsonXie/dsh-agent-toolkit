@@ -2,6 +2,8 @@
 
 > 2026-09-10 自 AGENTS.md 拆出；每次发布后在此追加一条，保持最新在最前。
 
+已发布（2026-10-30）：`dsh-agent-toolkit@0.4.15` 已发布到官方 registry（飞书过程区流式修复：①`processMaxBytes` 超限由滑动截尾改为 base/len/carry 前缀续卡，消除非前缀整窗更新导致的打字机停止；②关流重放与失败恢复统一使用本卡已提交切片，空剩余片段不建空面板；③已封闭 reasoning 仅追加权威缺失后缀，超限过程段冻结以避免原位改写使跨卡偏移失效；门禁 toolkit 1057 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck、toolkit bundle 与 tarball 核查通过，npm view 复查确认 0.4.15 可见）。注：usage 包源码无变化，未发布新版。
+
 已发布（2026-10-28）：`dsh-agent-toolkit@0.4.14` 已发布到官方 registry（飞书流式卡展示优化：①过程区展示新增三键 Config，支持按 step 切段分组，mixed 模式整 turn 合并单面板；②段模型新增 tools kind，过程/工具段统一折叠面板，工具调用支持语义条目、参数格式化、结果摘要与原位状态更新；③`breakCard` 前移至问答/审批卡 present 前，修复打断时流式卡展示不全；④修复 `sanitizeSegments` 丢失段标题，补使用手册配置键与摘要空白折叠；门禁 toolkit 1053 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck/bundle 与 tarball 核查通过，npm view 复查确认 0.4.14 可见）。注：usage 包源码无变化，未发布新版。
 
 已发布（2026-10-22）：`dsh-agent-toolkit@0.4.13` 已发布到官方 registry（修复 0.2.1 委派子 Agent 工具面丢失：①根因——0.2.1 显式 `agentPreset` 是完整组合、不继承父 preset，而角色 preset 只含 persona + `role-tools` 过滤器、没有任何工具插件；白名单又与全局工具面求交，preset 面的 fs 工具被误判为不可见，最终 `general` 等成员零工具（fs 不可用）；②修复——`team_delegate` 不再设置 `agentPreset`，子级经 `composeFrom` 继承父 Agent 完整 preset；新增 `delegate/role-composition.ts`，在 `agent/created`（首条 prompt 入队前、串行 await）按 descriptor label `role:<id>:` 在子 scope 叠加 persona 与 `tools.restrict({ allow })`，白名单与子会话真实可见面求交、未知名与 `run_code` warn-drop、空交集 fail-closed（allow: []），冷恢复同路径；③删除角色 preset 方案（`role-preset.ts`、`role-persona`/`role-tools` 子路径插件及 exports/bundle entries），能力守卫不再要求 `agentPreset`；④新增真实 preset 组合守护（父 preset 工具经 composeFrom 进入子 scope 后由角色白名单收窄）；门禁 toolkit 944 passed/2 skipped（87 文件）、usage 93/93 + 两包 typecheck/bundle 全绿，真实宿主人工验收通过，npm view 复查确认 0.4.13 可见）。注：usage 包源码无变化，未发布新版。
