@@ -43,9 +43,10 @@ export interface ProcessDisplayOptions {
   toolResults: boolean
   /** 工具结果摘要截断字符数。 */
   toolResultMaxChars: number
+  maxSegmentBytes: number
 }
 
-export const DEFAULT_PROCESS_DISPLAY: ProcessDisplayOptions = { mode: 'mixed', toolResults: true, toolResultMaxChars: 200 }
+export const DEFAULT_PROCESS_DISPLAY: ProcessDisplayOptions = { mode: 'mixed', toolResults: true, toolResultMaxChars: 200, maxSegmentBytes: 8_000 }
 
 /** 向段序列追加内容：与尾段同类则合并，异类开新段。 */
 export function appendToSegments(segments: TurnSegment[], kind: 'text' | 'process', text: string): void {
@@ -86,7 +87,7 @@ export function processOf(content: readonly unknown[]): string {
   return parts.length === 0 ? '' : `${parts.join('\n\n')}\n\n`
 }
 
-export type ProcessReconcileResult = 'replaced' | 'appended' | 'kept' | 'skipped-empty' | 'skipped-multi'
+export type ProcessReconcileResult = 'replaced' | 'appended' | 'kept' | 'skipped-empty' | 'skipped-multi' | 'skipped-closed'
 
 /**
  * 过程区对账：把本 step 的 reasoning 收敛到持久消息的权威全文。
@@ -101,6 +102,7 @@ export function reconcileProcess(
   turn: { segments: TurnSegment[]; attemptStep?: number; processStep?: number; attemptProcessBase?: { seg: number; len: number } },
   step: number,
   authoritative: string,
+  maxSegmentBytes = Number.POSITIVE_INFINITY,
 ): ProcessReconcileResult {
   if (authoritative === '') return 'skipped-empty'
   const base = turn.attemptProcessBase
@@ -127,7 +129,14 @@ export function reconcileProcess(
   if (locations.length > 1) return 'skipped-multi'
   const [{ seg, from }] = locations
   const target = segments[seg]!
-  if (target.content.slice(from) === authoritative) return 'kept'
+  const streamed = target.content.slice(from)
+  if (streamed === authoritative) return 'kept'
+  if (seg !== segments.length - 1 || Buffer.byteLength(target.content, 'utf8') > maxSegmentBytes) {
+    if (!authoritative.startsWith(streamed)) return 'skipped-closed'
+    appendToSegments(segments, 'process', authoritative.slice(streamed.length))
+    turn.processStep = step
+    return 'appended'
+  }
   target.content = target.content.slice(0, from) + authoritative
   turn.processStep = step
   return 'replaced'
@@ -194,7 +203,7 @@ export class Outbound {
       // 权威文本 = 全部 text 块拼接（与流式合并语义对齐；多 text 块消息不丢前块）。
       const authoritative = textOf(content)
       // 过程区对账先于正文：基线缺席（start 帧整丢）时 append 补回须保持「过程区在正文前」的时序。
-      const reasoningResult = reconcileProcess(turn, step, reasoningOf(content))
+      const reasoningResult = reconcileProcess(turn, step, reasoningOf(content), this.processDisplay.maxSegmentBytes)
       let tailLen: number | undefined
       for (let i = turn.segments.length - 1; i >= 0; i--) {
         if (turn.segments[i]!.kind === 'text') { tailLen = turn.segments[i]!.content.length; break }
@@ -262,7 +271,8 @@ export class Outbound {
       const status = resolveToolResultStatus(tracked.call, resultView)
       resultView.status = status
       // 历史段（非 runtime 尾段）无法经现有卡片同步原位更新：保留旧条目，当前过程尾段追加一次短终态提示。
-      if (tracked.segmentIndex !== turn.segments.length - 1) {
+      if (tracked.segmentIndex !== turn.segments.length - 1
+        || Buffer.byteLength(turn.segments[tracked.segmentIndex]?.content ?? '', 'utf8') > this.processDisplay.maxSegmentBytes) {
         tracked.status = status
         const step = this.currentTailGroupStep(turn) ?? (event.data.step as number)
         this.appendKind(turn, this.toolSegmentKind(), step, `${formatToolResultNotice(tracked.call, resultView)}\n\n`)

@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import {
   buildCardJson, buildClosedCardJson, buildSegmentJson, escapedLen, initialStreamState, PENDING_CARD_ID,
-  planFinalize, planSync, PROCESS_OMITTED, STATUS_CONTINUED, STATUS_ELEMENT_ID,
-  sliceByBytes, sliceByEscapedBytes, sliceTailByBytes, type PlannedOp, type StreamState, type TurnSegment,
+  planFinalize, planSync, STATUS_CONTINUED, STATUS_ELEMENT_ID,
+  sliceByBytes, sliceByEscapedBytes, type PlannedOp, type StreamState, type TurnSegment,
 } from './cards.ts'
 
-// sliceByBytes / sliceTailByBytes 五个测试原样保留（见现文件，不重复列出）
+// sliceByBytes 三个测试原样保留（见现文件，不重复列出）
 const text = (content: string): TurnSegment => ({ kind: 'text', content })
 const proc = (content: string): TurnSegment => ({ kind: 'process', content })
 const tools = (content: string, title?: string): TurnSegment => (
@@ -33,34 +33,6 @@ describe('sliceByBytes', () => {
     const s = 'ab😀cd'
     expect(sliceByBytes(s, 6)).toBe('ab😀')
     expect(sliceByBytes(s, 5)).toBe('ab')
-  })
-})
-
-describe('sliceTailByBytes', () => {
-  test('短文本原样返回', () => {
-    expect(sliceTailByBytes('abc', 100)).toBe('abc')
-  })
-
-  test('截尾保留尾部并加省略标记', () => {
-    const markerBytes = Buffer.byteLength(PROCESS_OMITTED, 'utf8')
-    const result = sliceTailByBytes('a'.repeat(100), markerBytes + 10)
-    expect(result).toBe(PROCESS_OMITTED + 'a'.repeat(10))
-  })
-
-  test('不劈开多字节字符', () => {
-    const markerBytes = Buffer.byteLength(PROCESS_OMITTED, 'utf8')
-    // 预算 5 字节：'中'=3 字节，只能留 1 个；输入 11 个 '中'（33 字节）> maxBytes=30 才触发截尾
-    expect(sliceTailByBytes('中'.repeat(11), markerBytes + 5)).toBe(PROCESS_OMITTED + '中')
-  })
-
-  test('不劈开代理对（低位代理落在切点：整对移除）', () => {
-    const markerBytes = Buffer.byteLength(PROCESS_OMITTED, 'utf8')
-    const text = `${'a'.repeat(96)}😀zz`   // 切点预算 5 字节 → tail 起点恰为 😀 的低位代理
-    expect(sliceTailByBytes(text, markerBytes + 5)).toBe(PROCESS_OMITTED + 'zz')
-  })
-
-  test('maxBytes 小于省略标记：抛错', () => {
-    expect(() => sliceTailByBytes('x'.repeat(100), 4)).toThrow()
   })
 })
 
@@ -136,24 +108,48 @@ describe('planSync', () => {
     expect(moreState.tail).toEqual({ segIndex: 2, elementId: 'seg_3', base: 0, shownText: '继续' })
   })
 
-  test('process 段超 processMaxBytes：截尾带省略标记', () => {
-    const { ops } = planSync(initialStreamState(), [proc('x'.repeat(100))], 28_000, 40, 5)
-    const insert = ops.map((p) => p.op).find((op) => op.type === 'insert')!
-    if (insert.type !== 'insert') throw new Error('expected insert')
-    const panel = JSON.parse(insert.elementJson)
-    const md = panel.elements[0].content as string
-    expect(md.startsWith(PROCESS_OMITTED)).toBe(true)
-    expect(Buffer.byteLength(md, 'utf8')).toBeLessThanOrEqual(40)
+  test('process 超 processMaxBytes：按前缀续卡，跨 flush update 不整窗重写', () => {
+    const first = planSync(initialStreamState(), [proc('x'.repeat(30))], 28_000, 40, 5)
+    const firstState = applyOps(initialStreamState(), first.ops)
+    const second = planSync({ ...firstState, cardId: 'c1' }, [proc('x'.repeat(50))], 28_000, 40, 5)
+    const secondOps = second.ops.map((p) => p.op).filter((op) => op.type !== 'noop')
+    expect(secondOps.find((op) => op.type === 'update')).toMatchObject({ elementId: 'seg_1', content: 'x'.repeat(40) })
+    const secondInserts = secondOps.filter((op) => op.type === 'insert')
+    expect(secondInserts).toHaveLength(1)
+    expect(JSON.parse(secondInserts[0]!.elementJson).elements[0].content).toBe('x'.repeat(10))
+    const secondState = applyOps({ ...firstState, cardId: 'c1' }, second.ops)
+    expect(secondState.tail).toMatchObject({ segIndex: 0, base: 40, shownText: 'x'.repeat(10) })
+
+    const third = planSync(secondState, [proc('x'.repeat(70))], 28_000, 40, 5)
+    expect(third.ops.map((p) => p.op).find((op) => op.type === 'update')).toMatchObject({ content: 'x'.repeat(30) })
+    const thirdState = applyOps(secondState, third.ops)
+    const fourth = planSync(thirdState, [proc('x'.repeat(90))], 28_000, 40, 5)
+    const fourthOps = fourth.ops.map((p) => p.op).filter((op) => op.type !== 'noop')
+    expect(fourthOps.find((op) => op.type === 'update' && op.elementId !== STATUS_ELEMENT_ID)).toMatchObject({ content: 'x'.repeat(40) })
+    const replace = fourthOps.find((op) => op.type === 'replace')!
+    if (replace.type !== 'replace') throw new Error('expected replace')
+    const replay = JSON.parse(replace.cardJson)
+    expect(replay.body.elements[0].elements[0].content).toBe('x'.repeat(40))
+    const fourthInserts = fourthOps.filter((op) => op.type === 'insert')
+    expect(fourthInserts).toHaveLength(1)
+    expect(JSON.parse(fourthInserts[0]!.elementJson).elements[0].content).toBe('x'.repeat(10))
+    expect(fourthOps.every((op) => op.type !== 'update' || !op.content.includes('已省略前文'))).toBe(true)
   })
 
-  test('tools 段超 processMaxBytes：与 process 同款截尾', () => {
+  test('tools 超 processMaxBytes：单批连续续卡，内容完整且不省略', () => {
     const { ops } = planSync(initialStreamState(), [tools('x'.repeat(100))], 28_000, 40, 5)
-    const insert = ops.map((p) => p.op).find((op) => op.type === 'insert')!
-    if (insert.type !== 'insert') throw new Error('expected insert')
-    const panel = JSON.parse(insert.elementJson)
-    const md = panel.elements[0].content as string
-    expect(md.startsWith(PROCESS_OMITTED)).toBe(true)
-    expect(Buffer.byteLength(md, 'utf8')).toBeLessThanOrEqual(40)
+    const cardOps = ops.map((p) => p.op).filter((op) => op.type !== 'noop')
+    const inserts = cardOps.filter((op) => op.type === 'insert')
+    expect(inserts.map((op) => JSON.parse(op.elementJson).elements[0].content)).toEqual([
+      'x'.repeat(40), 'x'.repeat(40), 'x'.repeat(20),
+    ])
+    expect(cardOps.filter((op) => op.type === 'settings')).toHaveLength(2)
+  })
+
+  test('process 跨卡切点：不劈开多字节字符与代理对', () => {
+    const { ops } = planSync(initialStreamState(), [proc(`${'中'.repeat(15)}😀`)], 28_000, 40, 5)
+    const inserts = ops.map((p) => p.op).filter((op) => op.type === 'insert')
+    expect(inserts.map((op) => JSON.parse(op.elementJson).elements[0].content)).toEqual(['中'.repeat(13), `${'中'.repeat(2)}😀`])
   })
 
   test('tools 段 insert 计 2 组件：组件数将超限即拆卡', () => {
@@ -212,13 +208,13 @@ describe('planSync', () => {
     expect(bState.tail).toEqual({ segIndex: 0, elementId: 'seg_3', base: 4, shownText: '五' })
   })
 
-  test('process 段拆卡：旧卡定格，续卡整窗重放', () => {
+  test('process 段拆卡：旧卡定格，续卡前缀插入', () => {
     // 先建一张几乎满卡的 text 卡，再来 process 段
     const first = planSync(initialStreamState(), [text('一二')], BASE + EL + 6, 8_000, 5)   // 基础+元素+6 满
     const firstState = applyOps(initialStreamState(), first.ops)
     const { ops } = planSync({ ...firstState, cardId: 'c1' }, [text('一二'), proc('思考内容')], BASE + EL + 6, 8_000, 5)
     const state = applyOps({ ...firstState, cardId: 'c1' }, ops)
-    // text 无变化；process 12 字节放不进 → 关旧卡 → 新卡整窗插入
+    // text 无变化；process 12 字节放不进 → 关旧卡 → 新卡插入当前片段
     expect(ops.map((p) => p.op).filter((op) => op.type !== 'noop')).toEqual([
       { type: 'update', elementId: STATUS_ELEMENT_ID, content: STATUS_CONTINUED, sequence: 2 },
       { type: 'settings', streaming: false, sequence: 3, summary: STATUS_CONTINUED },
@@ -230,7 +226,7 @@ describe('planSync', () => {
     expect(state.tail).toEqual({ segIndex: 1, elementId: 'seg_2', base: 0, shownText: '思考内容' })
   })
 
-  test('tools 段超卡预算拆卡：旧卡定格，续卡整窗重放', () => {
+  test('tools 段超卡预算拆卡：旧卡定格，续卡前缀插入', () => {
     const first = planSync(initialStreamState(), [text('一二')], BASE + EL + 6, 8_000, 5)
     const firstState = applyOps(initialStreamState(), first.ops)
     const { ops } = planSync({ ...firstState, cardId: 'c1' }, [text('一二'), tools('工具内容')], BASE + EL + 6, 8_000, 5)
@@ -285,15 +281,15 @@ describe('planFinalize', () => {
     const base = applyOps(initialStreamState(), planSync(initialStreamState(), [text('你好')], 28_000, 8_000, 5).ops)
     const state: StreamState = { ...base, cardId: 'c1' }
     const segments = [text('你好')]
-    const { ops } = planFinalize(state, 'done', segments, 8_000)
+    const { ops } = planFinalize(state, 'done', segments)
     expect(ops.slice(0, 2)).toEqual([
       { type: 'update', elementId: STATUS_ELEMENT_ID, content: '✅ 输出完成', sequence: 2 },
       { type: 'settings', streaming: false, sequence: 3, summary: '✅ 输出完成' },
     ])
     expect(ops[2]).toMatchObject({ type: 'replace', cardId: 'c1', sequence: 4, elements: 2 })
-    expect(planFinalize(initialStreamState(), 'done', [], 8_000).ops).toEqual([])
-    expect(planFinalize(state, 'error', segments, 8_000).ops[0]).toMatchObject({ content: '❌ 输出出错' })
-    expect(planFinalize(state, 'cancelled', segments, 8_000).ops[0]).toMatchObject({ content: '⏹ 已取消' })
+    expect(planFinalize(initialStreamState(), 'done', []).ops).toEqual([])
+    expect(planFinalize(state, 'error', segments).ops[0]).toMatchObject({ content: '❌ 输出出错' })
+    expect(planFinalize(state, 'cancelled', segments).ops[0]).toMatchObject({ content: '⏹ 已取消' })
   })
 })
 
@@ -361,7 +357,7 @@ describe('关流后全量重放（replace op）', () => {
       { kind: 'text' as const, content: '最终答案' },
     ]
     const state = execAll(planSync(initialStreamState(), segments, MAX, PROC, STEP).ops)
-    const fin = planFinalize(state, 'done', segments, PROC)
+    const fin = planFinalize(state, 'done', segments)
     expect(fin.ops.map((o) => o.type)).toEqual(['update', 'settings', 'replace'])
     const replace = fin.ops[2]!
     if (replace.type !== 'replace') throw new Error('unreachable')
@@ -383,7 +379,7 @@ describe('关流后全量重放（replace op）', () => {
   })
 
   test('无卡（cardId null）仍返回空 ops', () => {
-    expect(planFinalize(initialStreamState(), 'done', [], PROC).ops).toEqual([])
+    expect(planFinalize(initialStreamState(), 'done', []).ops).toEqual([])
   })
 
   test('拆卡：closeCard 追加 replace；旧卡重建精确对齐已提交的部分 piece', () => {
@@ -422,10 +418,20 @@ describe('关流后全量重放（replace op）', () => {
       [{ kind: 'text', content: '---续写内容' }],
       undefined,
       '✅ 输出完成',
-      PROC,
     )
     const card = JSON.parse(json) as { body: { elements: { content?: string }[] } }
     expect(card.body.elements[0]!.content).toBe('续写内容')
+  })
+
+  test('buildClosedCardJson：process 续写面板同样按 base + len 切片', () => {
+    const json = buildClosedCardJson(
+      [{ segIndex: 0, elementId: 'seg_8', kind: 'process', base: 3, len: 4 }],
+      [{ kind: 'process', content: '---续写内容后续' }],
+      undefined,
+      '✅ 输出完成',
+    )
+    const card = JSON.parse(json) as { body: { elements: { elements: { content: string }[] }[] } }
+    expect(card.body.elements[0]!.elements[0]!.content).toBe('续写内容')
   })
 
   test('buildClosedCardJson：tools 项重放为面板，标题取自段的 title', () => {
@@ -434,7 +440,6 @@ describe('关流后全量重放（replace op）', () => {
       [{ kind: 'tools', content: '工具调用内容', title: '步骤 1 · 工具调用' }],
       undefined,
       '✅ 输出完成',
-      PROC,
     )
     const card = JSON.parse(json) as { body: { elements: unknown[] } }
     expect(card.body.elements[0]).toEqual({
@@ -461,7 +466,6 @@ describe('关流后全量重放（replace op）', () => {
       [{ kind: 'process', content: entry }],
       undefined,
       '✅ 输出完成',
-      PROC,
     )
     const card = JSON.parse(json) as { body: { elements: Array<{ tag: string; expanded?: boolean; header?: { title: { content: string } }; elements: Array<{ content: string }> }> } }
     expect(card.body.elements[0]!.tag).toBe('collapsible_panel')
@@ -481,7 +485,7 @@ describe('关流后全量重放（replace op）', () => {
     const grownState = applyOps({ ...aState, cardId: 'c1' }, grown.ops)
     expect(grownState.cardSegs.find((e) => e.elementId === 'seg_1')!.len).toBe(2)
     // 定格重建：seg_1 只取已提交窗口 'AB'，不得切片整段 'ABCDEF'
-    const fin = planFinalize(grownState, 'done', [text('ABCDEF'), proc('思考')], PROC)
+    const fin = planFinalize(grownState, 'done', [text('ABCDEF'), proc('思考')])
     const replace = fin.ops.find((o) => o.type === 'replace')!
     if (replace.type !== 'replace') throw new Error('unreachable')
     const card = JSON.parse(replace.cardJson) as { body: { elements: { content?: string; element_id?: string }[] } }

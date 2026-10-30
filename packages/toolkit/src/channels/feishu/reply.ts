@@ -4,7 +4,7 @@ import { feishuErrorCode, type FeishuApi } from './api.ts'
 import { preview } from './debug-log.ts'
 import { sanitizeSegments, stripImages, type ImageLookup, type ImageResolverPort } from './images.ts'
 import {
-  buildClosedCardJson, initialStreamState, isPanelKind, PENDING_CARD_ID, STATUS_BREAK, STATUS_ELEMENT_ID, STATUS_STREAMING,
+  buildClosedCardJson, initialStreamState, PENDING_CARD_ID, STATUS_BREAK, STATUS_ELEMENT_ID, STATUS_STREAMING,
   planFinalize, planSync, type CardOp, type PlannedOp, type StreamState,
 } from './cards.ts'
 
@@ -85,7 +85,7 @@ export class FeishuReplyHandle implements ReplyHandle {
     // 等 flush 定局（含失败恢复）后再规划定格：状态此刻是已确认态。
     await this.tail
     const hadCard = this.state.cardId !== null
-    const { ops } = planFinalize(this.state, status, this.sanitizedSegments(), this.tunables.processMaxBytes)
+    const { ops } = planFinalize(this.state, status, this.sanitizedSegments())
     // 定格批不触发废弃重规划（卡已在收尾）：遇 abandon 直接止步。
     this.enqueue(async () => {
       for (const op of ops) {
@@ -124,7 +124,7 @@ export class FeishuReplyHandle implements ReplyHandle {
       this.enqueue(() => withRetry(() => this.api.setCardStreaming(cardId, false, seq + 1)).then(() => undefined))
       await this.tail
       // 重放负载须取重置前的已提交内容（cardSegs/segments/tail），与卡片当前直显逐字节一致。
-      const replayJson = buildClosedCardJson(cardSegs, this.sanitizedSegments(), tail, statusLine, this.tunables.processMaxBytes)
+      const replayJson = buildClosedCardJson(cardSegs, this.sanitizedSegments(), tail, statusLine)
       this.enqueue(() => withRetry(() => this.api.replaceCard(cardId, replayJson, seq + 2)).then(() => undefined))
       await this.tail
       this.closedCardId = cardId
@@ -379,8 +379,7 @@ export class FeishuReplyHandle implements ReplyHandle {
       await this.api.setCardStreaming(cardId as string, false, seq + 1).catch(() => undefined)
     }
     if (tail !== undefined) {
-      const seg = this.segments[tail.segIndex]
-      const base = seg !== undefined && isPanelKind(seg.kind) ? 0 : reshowTail ? tail.base : tail.base + tail.shownText.length
+      const base = reshowTail ? tail.base : tail.base + tail.shownText.length
       this.state = {
         ...this.state,
         cardId: null,

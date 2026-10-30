@@ -1018,6 +1018,64 @@ describe('assistant/message 过程区对账', () => {
     expect(events).toContainEqual(expect.objectContaining({ event: 'reconcile', reasoning: 'replaced' }))
   })
 
+  test('reasoning 已被正文封闭：settle 只追加权威缺失后缀，不改写封闭段', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '思考-前' }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 1, text: '正文' }))
+    outbound.handleSessionEvent('s1', { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '思考-前-权威补齐' }, { type: 'text', text: '正文' }] } } })
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '思考-前' },
+      { kind: 'text', content: '正文' },
+      { kind: 'process', content: '-权威补齐\n\n' },
+    ])
+  })
+
+  test('封闭 reasoning 的权威内容非前缀：保守跳过，不重写不重复追加', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '思考-前' }))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 1, text: '正文' }))
+    outbound.handleSessionEvent('s1', { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '完全不同的权威' }, { type: 'text', text: '正文' }] } } })
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '思考-前' },
+      { kind: 'text', content: '正文' },
+    ])
+  })
+
+  test('超限过程段冻结：tool/result 不改写已提交区间，只追加终态 notice', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined, 500, undefined, undefined, { ...DEFAULT_PROCESS_DISPLAY, maxSegmentBytes: 20 })
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleSessionEvent('s1', { type: 'tool/call', data: { turn: 1, step: 1, callId: 'c1', name: 'read', arguments: '{"path":"a.ts"}' } })
+    outbound.handleSessionEvent('s1', { type: 'tool/result', data: { turn: 1, step: 1, message: { content: [{ type: 'text', text: 'done' }], isError: false, source: { callId: 'c1' } } } })
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([
+      { kind: 'process', content: '⏳ 📄 **读取文件** — `a.ts`\n\n✅ 读取完成 · `a.ts`\n\n' },
+    ])
+  })
+
+  test('超限 reasoning 的权威内容非前缀：冻结段不重写', async () => {
+    const { reply } = recorder()
+    const rt = fakeRuntime(reply)
+    const outbound = new Outbound(new Map([['s1', rt]]), () => undefined, 500, undefined, undefined, { ...DEFAULT_PROCESS_DISPLAY, maxSegmentBytes: 20 })
+    outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+    outbound.handleAssistantFrame('s1', startFrame(1, 1))
+    outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: 'x'.repeat(30) }))
+    outbound.handleSessionEvent('s1', { type: 'assistant/message', data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: 'y'.repeat(40) }] } } })
+    await drain(rt)
+    expect(rt.turn!.segments).toEqual([{ kind: 'process', content: 'x'.repeat(30) }])
+  })
+
   test('reasoning 并入上一步过程段：原位替换只动本 attempt 区间，不碰已有内容', async () => {
     const { reply } = recorder()
     const rt = fakeRuntime(reply)

@@ -74,12 +74,12 @@ function harness(overrides: Partial<RuntimeDeps> = {}) {
 
 test('过程区展示配置经 RuntimeDeps 透传到 Outbound.display()', () => {
   const { runtime } = harness({ processPanelMode: 'split', toolResults: false, toolResultMaxChars: 50 })
-  expect(runtime.outbound.display()).toEqual({ mode: 'split', toolResults: false, toolResultMaxChars: 50 })
+  expect(runtime.outbound.display()).toEqual({ mode: 'split', toolResults: false, toolResultMaxChars: 50, maxSegmentBytes: 1024 })
 })
 
 test('过程区展示配置缺省：DEFAULT_PROCESS_DISPLAY', () => {
   const { runtime } = harness()
-  expect(runtime.outbound.display()).toEqual({ mode: 'mixed', toolResults: true, toolResultMaxChars: 200 })
+  expect(runtime.outbound.display()).toEqual({ mode: 'mixed', toolResults: true, toolResultMaxChars: 200, maxSegmentBytes: 1024 })
 })
 
 test('startAll 为每个合法 bot 启动渠道', async () => {

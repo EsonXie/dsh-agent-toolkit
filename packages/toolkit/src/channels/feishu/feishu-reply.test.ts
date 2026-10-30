@@ -311,6 +311,32 @@ describe('确认式出站与失败治理', () => {
     expect(calls.filter((c) => c.op === 'createCard').length).toBe(2)
   })
 
+  test('续卡 process 遇到 200860：只从本卡已确认末尾续写，不回卷段首', async () => {
+    const { api, calls } = fakeApi()
+    api.updateCardElement = async (...args) => { calls.push({ op: 'updateCardElement', args }); if (args[1] !== 'status') throw bizError(200860) }
+    const { reply } = make(api, { ...TUNABLES, processMaxBytes: 40 })
+    await reply.update([{ kind: 'process', content: 'x'.repeat(50) }])
+    await flushReply()
+    await reply.update([{ kind: 'process', content: 'x'.repeat(60) }])
+    await flushReply()
+    const inserts = calls.filter((c) => c.op === 'insertElement')
+    const panel = JSON.parse(String(inserts[inserts.length - 1]!.args[1]))
+    expect(panel.elements[0].content).toBe('x'.repeat(10))
+  })
+
+  test('续卡 process 持续网络失败：abandon 只重演本卡片段，不整段重播', async () => {
+    const { api, calls } = fakeApi()
+    api.updateCardElement = async (...args) => { calls.push({ op: 'updateCardElement', args }); if (args[1] !== 'status') throw new Error('down') }
+    const { reply } = make(api, { ...TUNABLES, processMaxBytes: 40 })
+    await reply.update([{ kind: 'process', content: 'x'.repeat(50) }])
+    await flushReply()
+    await reply.update([{ kind: 'process', content: 'x'.repeat(60) }])
+    await flushReply()
+    const inserts = calls.filter((c) => c.op === 'insertElement')
+    const panel = JSON.parse(String(inserts[inserts.length - 1]!.args[1]))
+    expect(panel.elements[0].content).toBe('x'.repeat(20))
+  })
+
   test('未知网络错误：sequence+2 重放一次成功；持续失败则废弃重演尾段并 notice', async () => {
     const { api, calls } = fakeApi()
     let fail = 1

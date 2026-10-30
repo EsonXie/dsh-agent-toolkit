@@ -206,7 +206,7 @@ describe('setupBots 过程区展示接线', () => {
   test('配置透传：processPanelMode/toolResults/toolResultMaxChars 落到 Outbound', async () => {
     const { ctx } = makeCtx()
     const runtime = await bootedRuntime({ ...makeConfig(true), processPanelMode: 'split', toolResults: false, toolResultMaxChars: 50 }, ctx)
-    expect(runtime.outbound.display()).toEqual({ mode: 'split', toolResults: false, toolResultMaxChars: 50 })
+    expect(runtime.outbound.display()).toEqual({ mode: 'split', toolResults: false, toolResultMaxChars: 50, maxSegmentBytes: 8000 })
   })
 
   test('非法 processPanelMode：归一化为 mixed 并告警一次', async () => {

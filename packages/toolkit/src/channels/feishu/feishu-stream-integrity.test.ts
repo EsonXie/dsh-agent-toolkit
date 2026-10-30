@@ -291,4 +291,32 @@ describe('端到端内容完整性守护', () => {
     // 200860 分支为「跳过头段已显示部分」严格无重复 → 精确断言（不落到弱断言）
     expect(rendered).toBe(FULL_TEXT)
   })
+
+  test('正文封闭过程段后：权威 reasoning 缺失后缀仍实际落卡', async () => {
+    vi.useFakeTimers()
+    try {
+      const { api, cards } = fakeFeishu(new Map())
+      const reply = new FeishuReplyHandle(api, 'oc_1', undefined, TUNABLES, () => undefined)
+      const rt = {
+        botId: 'b', chatId: 'oc_1', sessionId: 's1', initiatorOpenId: 'ou_1',
+        agent: { sessionId: 's1', followup: () => undefined, cancel: () => undefined, whenIdle: async () => undefined, dispose: async () => undefined },
+        reply, inflight: undefined, tail: Promise.resolve(), turn: undefined, retiring: false,
+      } as SessionRuntime
+      const outbound = new Outbound(new Map([['s1', rt]]), () => undefined)
+      outbound.handleSessionEvent('s1', { type: 'turn/start', data: { turn: 1 } })
+      outbound.handleAssistantFrame('s1', startFrame(1, 1))
+      outbound.handleAssistantFrame('s1', chunkFrame({ type: 'reasoning-delta', index: 0, text: '思考-前' }))
+      await vi.advanceTimersByTimeAsync(60)
+      outbound.handleAssistantFrame('s1', chunkFrame({ type: 'text-delta', index: 1, text: '正文' }))
+      await vi.advanceTimersByTimeAsync(60)
+      outbound.handleSessionEvent('s1', {
+        type: 'assistant/message',
+        data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: '思考-前-权威补齐' }, { type: 'text', text: '正文' }] } },
+      })
+      await vi.advanceTimersByTimeAsync(60)
+      expect(panelContents(cards)).toContain('-权威补齐')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

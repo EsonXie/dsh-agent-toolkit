@@ -82,6 +82,7 @@ export class BotRuntime {
       mode: deps.processPanelMode ?? DEFAULT_PROCESS_DISPLAY.mode,
       toolResults: deps.toolResults ?? DEFAULT_PROCESS_DISPLAY.toolResults,
       toolResultMaxChars: deps.toolResultMaxChars ?? DEFAULT_PROCESS_DISPLAY.toolResultMaxChars,
+      maxSegmentBytes: deps.tunables.processMaxBytes,
     }
     this.outbound = new Outbound(
       this.sessions,

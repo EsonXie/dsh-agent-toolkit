@@ -8,9 +8,6 @@ export const STATUS_ELEMENT_ID = 'status'
 /** create 未返回真实 card_id 前的占位哨兵（executor 赋值；防并发 flush 重复建卡）。 */
 export const PENDING_CARD_ID = '__pending__'
 
-/** 过程区截尾后的头部省略标记。 */
-export const PROCESS_OMITTED = '…（已省略前文）\n'
-
 /** 输出中状态行文案。 */
 export const STATUS_STREAMING = '⏳ 输出中…'
 
@@ -46,26 +43,6 @@ export function sliceByBytes(text: string, maxBytes: number): string {
     if (code >= 0xd8_00 && code <= 0xdb_ff) cut -= 1   // 高位代理在末尾：整对移除
   }
   return text.slice(0, cut)
-}
-
-/** 按 UTF-8 字节上限截尾（保留尾部），不劈开多字节字符与代理对；截断时头部加省略标记。 */
-export function sliceTailByBytes(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
-  const budget = maxBytes - Buffer.byteLength(PROCESS_OMITTED, 'utf8')
-  if (budget <= 0) throw new Error(`processMaxBytes=${maxBytes} 过小，连省略标记都容纳不了`)
-  let lo = 0
-  let hi = text.length
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2)
-    if (Buffer.byteLength(text.slice(mid), 'utf8') <= budget) hi = mid
-    else lo = mid + 1
-  }
-  let cut = lo
-  if (cut < text.length) {
-    const code = text.charCodeAt(cut)
-    if (code >= 0xdc_00 && code <= 0xdf_ff) cut += 1   // 低位代理在开头：整对移除
-  }
-  return PROCESS_OMITTED + text.slice(cut)
 }
 
 /** JSON 串内内容的转义后字节数（去首尾引号）；卡片 DSL 真实字节记账用。 */
@@ -125,7 +102,7 @@ export function buildSegmentJson(kind: TurnSegment['kind'], elementId: string, c
 /**
  * 关流后全量重放：用已提交内容重建整卡 JSON（非流式 update 直显，无打字机——根治关流时
  * 平台打字机存量未渲染完的情形一）。内容口径与本卡已提交内容逐字节一致：
- * process 段走截尾窗口；text 封闭段按 base 切片；当前尾段用 tail.shownText（拆卡时尾段
+ * process/text 封闭段均按 base+len 切片；当前尾段用 tail.shownText（拆卡时尾段
  * 只提交了部分 piece，不得用全文）。
  */
 export function buildClosedCardJson(
@@ -133,17 +110,14 @@ export function buildClosedCardJson(
   segments: readonly TurnSegment[],
   tail: StreamState['tail'],
   statusLine: string,
-  processMaxBytes: number,
 ): string {
   const elements: unknown[] = []
   for (const entry of cardSegs) {
     const seg = segments[entry.segIndex]
     if (seg === undefined) continue
-    const content = isPanelKind(entry.kind)
-      ? sliceTailByBytes(seg.content, processMaxBytes)
-      : tail !== undefined && tail.segIndex === entry.segIndex
-        ? tail.shownText
-        : seg.content.slice(entry.base, entry.base + entry.len)
+    const content = tail !== undefined && tail.segIndex === entry.segIndex
+      ? tail.shownText
+      : seg.content.slice(entry.base, entry.base + entry.len)
     elements.push(JSON.parse(buildSegmentJson(entry.kind, entry.elementId, content, seg.title)) as unknown)
   }
   elements.push({ tag: 'markdown', content: statusLine, element_id: STATUS_ELEMENT_ID })
@@ -155,9 +129,8 @@ export function buildClosedCardJson(
 }
 
 /** 当前卡上一个段元素的登记项（重建整卡用；base = 元素内容在该段 content 中的 char 起始偏移）。
- *  len = 本卡已提交的该段字符数：text 用 content.slice(base, base+len) 复现已提交内容——段封闭后
- *  segments[i].content 仍可能增长（reconcileTrailingText 等），必须钉住已提交长度而非整段；
- *  process/tools 为提交窗口长度（重建走截尾重放，不依赖 len）。 */
+ *  len = 本卡已提交的该段字符数：所有封闭段用 content.slice(base, base+len) 复现已提交内容，
+ *  段封闭后 segments[i].content 仍可能增长，必须钉住已提交窗口而非整段。 */
 export interface CardSeg { segIndex: number; elementId: string; kind: 'text' | 'process' | 'tools'; base: number; len: number }
 
 export interface StreamState {
@@ -173,9 +146,9 @@ export interface StreamState {
   segCounter: number
   /** 已在历史卡封闭、不再关注的段数（段 0..closedSegCount-1）。 */
   closedSegCount: number
-  /** 当前卡上打开的段（永远是最新的有内容段）；base = 元素内容在该段 content 中的 char 起始偏移（process 恒 0）。 */
+  /** 当前卡上打开的段（永远是最新的有内容段）；base = 元素内容在该段 content 中的 char 起始偏移。 */
   tail: { segIndex: number; elementId: string; base: number; shownText: string } | undefined
-  /** text 段跨卡续写基准（char offset into 该段 content）。 */
+  /** text/process/tools 段跨卡续写基准（char offset into 该段 content）。 */
   carry: { segIndex: number; base: number } | undefined
   /** 当前卡上的段元素清单（insert 追加、closeCard 清空；不可变更新保 commit 快照语义）。 */
   cardSegs: readonly CardSeg[]
@@ -235,7 +208,7 @@ export function planSync(
     const closingCardId = cardId
     // replace 负载须取清空前的已提交内容（tail.shownText / cardSegs）
     const replaceJson = closingCardId !== null && cardSegs.length > 0
-      ? buildClosedCardJson(cardSegs, segments, tail, STATUS_CONTINUED, processMaxBytes)
+      ? buildClosedCardJson(cardSegs, segments, tail, STATUS_CONTINUED)
       : undefined
     const replaceElements = cardSegs.length + 1
     // 先定格状态行（流式还开着，组件 content API 需要流式模式），再关流 + summary。
@@ -253,21 +226,21 @@ export function planSync(
   let i = tail?.segIndex ?? closedSegCount
   while (i < segments.length) {
     const seg = segments[i]
-    const content = isPanelKind(seg.kind) ? sliceTailByBytes(seg.content, processMaxBytes) : seg.content
     const base = tail !== undefined && tail.segIndex === i
       ? tail.base
       : carry?.segIndex === i ? carry.base : 0
-    const elementContent = seg.kind === 'text' ? content.slice(base) : content
+    const elementContent = seg.content.slice(base)
 
     if (tail !== undefined && tail.segIndex === i) {
+      const nextContent = isPanelKind(seg.kind) ? sliceByBytes(elementContent, processMaxBytes) : elementContent
       // 当前卡上的打开段：内容增长走 update
-      if (elementContent !== tail.shownText) {
-        const delta = escapedLen(elementContent) - escapedLen(tail.shownText)
+      if (nextContent !== tail.shownText) {
+        const delta = escapedLen(nextContent) - escapedLen(tail.shownText)
         if (cardBytes + delta <= maxBytes) {
           seq += 1
           cardBytes += delta
-          tail = { ...tail, shownText: elementContent }
-          push({ type: 'update', elementId: tail.elementId, content: elementContent, sequence: seq })
+          tail = { ...tail, shownText: nextContent }
+          push({ type: 'update', elementId: tail.elementId, content: nextContent, sequence: seq })
         } else if (seg.kind === 'text') {
           // 部分更新到满 → 拆卡，剩余经 carry 续写（预算按转义后字节）
           const piece = sliceByEscapedBytes(elementContent, escapedLen(tail.shownText) + (maxBytes - cardBytes))
@@ -281,10 +254,15 @@ export function planSync(
           closeCard()
           continue
         } else {
-          // process：旧卡定格，续卡整窗重放
+          carry = { segIndex: i, base: tail.base + tail.shownText.length }
           closeCard()
           continue
         }
+      }
+      if (isPanelKind(seg.kind) && nextContent.length < elementContent.length) {
+        carry = { segIndex: i, base: tail.base + tail.shownText.length }
+        closeCard()
+        continue
       }
       // 已完整同步：是最新段则保活收尾；有更新段则封闭前段
       if (i === segments.length - 1) break
@@ -304,22 +282,35 @@ export function planSync(
 
     // 当前卡上还没有该段的元素 → insert
     if (isPanelKind(seg.kind)) {
+      if (elementContent.length === 0) {
+        if (i === segments.length - 1) break
+        closedSegCount = i + 1
+        carry = undefined
+        i += 1
+        continue
+      }
+      const piece = sliceByBytes(elementContent, processMaxBytes)
+      if (piece.length === 0) throw new Error(`processMaxBytes=${processMaxBytes} 过小，连一个字符都容纳不了`)
       const elementId = `seg_${segCounter + 1}`
-      const elementJson = buildSegmentJson(seg.kind, elementId, elementContent, seg.title)
+      const elementJson = buildSegmentJson(seg.kind, elementId, piece, seg.title)
       const elBytes = Buffer.byteLength(elementJson, 'utf8')
       if (cardId !== null && (cardBytes + elBytes > maxBytes || cardElements + 2 > CARD_ELEMENT_LIMIT)) {
         closeCard()
         continue
       }
       ensureCard()
-      // 过程窗口由 processMaxBytes 兜底（sliceTailByBytes 已截尾）；新卡整窗插入，不再受卡预算约束。
       segCounter += 1
       seq += 1
       cardBytes += elBytes
       cardElements += 2
-      tail = { segIndex: i, elementId, base: 0, shownText: elementContent }
-      cardSegs = [...cardSegs, { segIndex: i, elementId, kind: seg.kind, base: 0, len: elementContent.length }]
+      tail = { segIndex: i, elementId, base, shownText: piece }
+      cardSegs = [...cardSegs, { segIndex: i, elementId, kind: seg.kind, base, len: piece.length }]
       push({ type: 'insert', elementJson, sequence: seq })
+      if (piece.length < elementContent.length) {
+        carry = { segIndex: i, base: base + piece.length }
+        closeCard()
+        continue
+      }
     } else {
       if (elementContent.length === 0) {   // 空 text 段不占卡
         closedSegCount = i + 1
@@ -370,7 +361,6 @@ export function planFinalize(
   state: StreamState,
   status: TurnStatus,
   segments: readonly TurnSegment[],
-  processMaxBytes: number,
 ): { ops: CardOp[] } {
   if (state.cardId === null) return { ops: [] }
   const statusLine = STATUS_FINAL[status]
@@ -381,7 +371,7 @@ export function planFinalize(
   if (state.cardSegs.length > 0) {
     ops.push({
       type: 'replace', cardId: state.cardId, sequence: state.seq + 3, elements: state.cardSegs.length + 1,
-      cardJson: buildClosedCardJson(state.cardSegs, segments, state.tail, statusLine, processMaxBytes),
+      cardJson: buildClosedCardJson(state.cardSegs, segments, state.tail, statusLine),
     })
   }
   return { ops }

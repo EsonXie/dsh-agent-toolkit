@@ -104,7 +104,7 @@ Agent 需要执行需要授权的工具时，会在会话所在聊天里发一�
 Agent 工作时，回复以飞书卡片实时更新：
 
 - **正文区**：助手输出文本，流式追加（默认 500ms 节流合并，`feishu.cardUpdateThrottleMs`；打字机步长 `feishu.cardPrintStep` 默认 5）
-- **过程区**：思考片段与工具条目进默认收起的折叠面板（字节上限 `feishu.processMaxBytes`，超限截尾保留最近内容）。形态由 `feishu.processPanelMode` 决定：`mixed`（默认）思考与工具调用合并为整 turn 一张「思考与工具调用过程」面板；`split` 时按 step 分两张面板，标题分别为「步骤 N · 思考」「步骤 N · 工具调用」。每次工具调用只显示一个语义条目（状态符号 + 分类图标 + 中文动作 + 关键对象，例如「执行命令 — pnpm test」），结果按调用原位更新为成功/失败，不展示参数 JSON；并行调用各自更新，`ask_user_question`/`exit_plan_mode` 不生成条目。`feishu.toolResults`（默认 `true`）控制是否展示结果详情：关闭后仍更新成功/失败状态，但只显示类别完成语/失败语；摘要超 `feishu.toolResultMaxChars`（默认 `200`）截断
+- **过程区**：思考片段与工具条目进默认收起的折叠面板（`feishu.processMaxBytes` 限制单卡过程片段的原始 UTF-8 字节数，超限定格旧卡并从已提交偏移在新卡续写，不省略前文）。形态由 `feishu.processPanelMode` 决定：`mixed`（默认）思考与工具调用合并为整 turn 一张「思考与工具调用过程」面板；`split` 时按 step 分两张面板，标题分别为「步骤 N · 思考」「步骤 N · 工具调用」。每次工具调用只显示一个语义条目（状态符号 + 分类图标 + 中文动作 + 关键对象，例如「执行命令 — pnpm test」），结果按调用原位更新为成功/失败，不展示参数 JSON；并行调用各自更新，`ask_user_question`/`exit_plan_mode` 不生成条目。`feishu.toolResults`（默认 `true`）控制是否展示结果详情：关闭后仍更新成功/失败状态，但只显示类别完成语/失败语；摘要超 `feishu.toolResultMaxChars`（默认 `200`）截断
 - **图片引用**：出站 markdown 图片按来源处理——本地路径图片先占位「🖼 <alt>（图片上传中…）」并上传飞书换 `img_key`，上传落定后重刷为内嵌正显；http(s) 链接、data URI 与上传失败一律降级为纯文本「🖼 <alt>（图片无法发送）」（alt 为空时以「图片」代替）。开关 `feishu.imageUpload`（默认 `true`），设为 `false` 时所有图片引用都降级为纯文本，未开 `im:resource` 权限的应用可关
 - 内容过长时按 `feishu.cardMaxBytes`（默认 26KB，语义为单卡真实 DSL 字节上限——含面板结构与 JSON 转义；飞书单卡硬上限 30KB 留余量）自动拆成多张卡，**旧卡状态行即时定格为「📦 内容较长，已接续到下一张卡片」**，不再残留「输出中」
 - 每张卡完成（拆卡或收尾）后**全量重放整卡**（非流式直显，无打字机），根治关流时打字机存量未渲染完；重放失败不影响内容，只记日志
