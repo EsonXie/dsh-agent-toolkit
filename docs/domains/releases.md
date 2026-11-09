@@ -2,6 +2,8 @@
 
 > 2026-09-10 自 AGENTS.md 拆出；每次发布后在此追加一条，保持最新在最前。
 
+已发布（2026-11-09）：`dsh-agent-toolkit@0.4.16` 已发布到官方 registry（dsh 0.2.1-rc.2 / 0.2.2-rc.1 双宿主兼容：①组装期模型来源按 `context.modelSelection → assembled.variables → agent.options` 回退并保持首条消息钉住；②live `/sessions` 标题迁移到两版共有的 `sessionProjections.snapshot(session, ['title'])`，冷会话链不变；③测试替身补齐 `deleteMany`、浏览器宿主属性与 AgentRegistry/可选执行器组合；④新增隔离的 `scripts/compat-check.ps1` 双宿主导出门禁，并修复发布脚本遇 npm stderr 警告时的 PowerShell 5.1 中断；两版门禁均为 toolkit 1060 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck 与全部 bundle 通过，tarball 核查通过，npm view 复查确认 0.4.16 可见）。注：usage 包源码无变化，未发布新版。
+
 已发布（2026-10-30）：`dsh-agent-toolkit@0.4.15` 已发布到官方 registry（飞书过程区流式修复：①`processMaxBytes` 超限由滑动截尾改为 base/len/carry 前缀续卡，消除非前缀整窗更新导致的打字机停止；②关流重放与失败恢复统一使用本卡已提交切片，空剩余片段不建空面板；③已封闭 reasoning 仅追加权威缺失后缀，超限过程段冻结以避免原位改写使跨卡偏移失效；门禁 toolkit 1057 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck、toolkit bundle 与 tarball 核查通过，npm view 复查确认 0.4.15 可见）。注：usage 包源码无变化，未发布新版。
 
 已发布（2026-10-28）：`dsh-agent-toolkit@0.4.14` 已发布到官方 registry（飞书流式卡展示优化：①过程区展示新增三键 Config，支持按 step 切段分组，mixed 模式整 turn 合并单面板；②段模型新增 tools kind，过程/工具段统一折叠面板，工具调用支持语义条目、参数格式化、结果摘要与原位状态更新；③`breakCard` 前移至问答/审批卡 present 前，修复打断时流式卡展示不全；④修复 `sanitizeSegments` 丢失段标题，补使用手册配置键与摘要空白折叠；门禁 toolkit 1053 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck/bundle 与 tarball 核查通过，npm view 复查确认 0.4.14 可见）。注：usage 包源码无变化，未发布新版。

@@ -29,8 +29,11 @@ $version = $pkg.version
 Step "准备发布 $Package@$version"
 
 # 1. npm 登录检查（granular token 或交互登录均可）
+$ErrorActionPreference = 'Continue'  # npm 的弃用警告写 stderr，不应在 PS 5.1 下中断登录检查
 $user = npm whoami --registry $Registry 2>$null
-if ($LASTEXITCODE -ne 0 -or -not $user) {
+$whoamiExit = $LASTEXITCODE
+$ErrorActionPreference = 'Stop'
+if ($whoamiExit -ne 0 -or -not $user) {
   throw "未登录官方 registry。请先执行: npm login --registry $Registry（或配置 granular access token 到 `$env:USERPROFILE\.npmrc）"
 }
 Write-Host "npm 用户: $user"
