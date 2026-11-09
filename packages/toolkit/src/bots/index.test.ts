@@ -53,7 +53,8 @@ function makeRegistry(): AgentRegistry {
 }
 
 /** 内存 KvTable（够 setupBots 启动链消费：get/keys/put/delete）。 */
-function makeTable<V>(): KvTable<string, V> {
+// deleteMany 在 0.2.1 的 KvTable 上不存在、0.2.2 起必填，故在交集里声明以兼容两版。
+function makeTable<V>(): KvTable<string, V> & { deleteMany(keys: readonly string[]): Promise<number> } {
   const records = new Map<string, V>()
   return {
     get: (key) => records.get(key),
@@ -62,6 +63,11 @@ function makeTable<V>(): KvTable<string, V> {
     get size() { return records.size },
     put: async (key, value) => { records.set(key, value) },
     delete: async (key) => records.delete(key),
+    deleteMany: async (keys: readonly string[]) => {
+      let deleted = 0
+      for (const key of new Set(keys)) if (records.delete(key)) deleted += 1
+      return deleted
+    },
     update: async (key, fn) => {
       const current = records.get(key)
       if (current === undefined) throw new Error(`missing-key: ${key}`)

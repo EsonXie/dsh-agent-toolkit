@@ -21,7 +21,7 @@ function services(overrides: Partial<CatalogServices> = {}): CatalogServices {
       get: (id) => (id === LIVE_ID ? { header: { cwd: 'D:\\work\\liveproj' } } : undefined),
     },
     sessionProjections: {
-      cachedSnapshot: () => ({ values: { title: 'live 标题' } }),
+      snapshot: () => ({ values: { title: 'live 标题' } }),
     },
     sessionTitle: { get: () => ({ title: 'fold 标题' }) },
     sessionQuery: {
@@ -61,9 +61,25 @@ describe('createSessionCatalog', () => {
     expect(entries[0]).toEqual({ sessionId: 'sess-live', title: 'fold 标题' })
   })
 
+  test('live：title 尚未物化时 snapshot 主动计算', async () => {
+    const seenKeys: (readonly string[] | undefined)[] = []
+    const catalog = createSessionCatalog(() => services({
+      sessionProjections: {
+        snapshot: (session, keys) => {
+          seenKeys.push(keys)
+          return { values: { title: 'live 标题' } }
+        },
+      },
+      sessionTitle: { get: () => undefined },
+    }))!
+    const entries = await catalog.list('p')
+    expect(entries[0]).toEqual({ sessionId: 'sess-live', title: 'live 标题' })
+    expect(seenKeys).toEqual([['title']])
+  })
+
   test('live：标题取不到时回退 cwd 末段（web displayTitleOf 同款）', async () => {
     const catalog = createSessionCatalog(() => services({
-      sessionProjections: { cachedSnapshot: () => ({ values: { title: null } }) },
+      sessionProjections: { snapshot: () => ({ values: { title: null } }) },
       sessionTitle: { get: () => undefined },
     }))!
     const entries = await catalog.list('p')
@@ -72,7 +88,7 @@ describe('createSessionCatalog', () => {
 
   test('live：空串标题视为缺席', async () => {
     const catalog = createSessionCatalog(() => services({
-      sessionProjections: { cachedSnapshot: () => ({ values: { title: '' } }) },
+      sessionProjections: { snapshot: () => ({ values: { title: '' } }) },
       sessionTitle: { get: () => undefined },
     }))!
     const entries = await catalog.list('p')

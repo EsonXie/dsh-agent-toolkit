@@ -10,6 +10,7 @@ import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
@@ -44,6 +45,9 @@ beforeEach(async () => {
   // 0.1.7 起 registry 声明式注册，inject 仍为 ['loader', 'sessionProjections']，缺
   // sessionProjections 时服务不发布（ctx.agentPresets 恒 undefined）。镜像宿主 harness 补上。
   await ctx.plugin(SessionProjectionRegistry)
+  // 0.2.2 AgentRegistry 依赖 sessionProjections，AgentPresets 又依赖 agents；
+  // 两版均有的默认导出按序挂载，0.2.1 对多出的 agents 服务无反向影响。
+  await ctx.plugin(AgentRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(AgentPresets, { default: 'agent-bot' })
@@ -54,6 +58,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  await ctx.fiber.dispose()
   await rm(tempDir, { recursive: true, force: true })
 })
 

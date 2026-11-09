@@ -19,6 +19,11 @@ class FakeTable<V> implements KvTable<string, V> {
   get size(): number { return this.records.size }
   async put(key: string, value: V): Promise<void> { this.records.set(key, value) }
   async delete(key: string): Promise<boolean> { return this.records.delete(key) }
+  async deleteMany(keys: readonly string[]): Promise<number> {
+    let deleted = 0
+    for (const key of new Set(keys)) if (this.records.delete(key)) deleted += 1
+    return deleted
+  }
   async update(key: string, fn: (current: V) => V): Promise<V> {
     const current = this.records.get(key)
     if (current === undefined) throw new Error(`missing-key: ${key}`)

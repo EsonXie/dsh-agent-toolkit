@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, test, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -36,10 +37,27 @@ function fakeAgent(ctx: Context, label: string | undefined): Agent {
   } as unknown as Agent
 }
 
+/** 0.2.2 的 systemPrompt 组装要求存在已选执行器；0.2.1 无 setExecutor 时零操作。 */
+interface ExecutorCapableTools {
+  setExecutor?: (executor: {
+    describe: () => { schemas: never[] }
+    execute: () => never
+  }) => unknown
+}
+
+function installTestExecutor(ctx: Context): void {
+  const tools = ctx.tools as unknown as ExecutorCapableTools
+  tools.setExecutor?.({
+    describe: () => ({ schemas: [] }),
+    execute: () => { throw new Error('test executor must not execute tools') },
+  })
+}
+
 async function setup(label: string | undefined, allowedTools: string[]) {
   const ctx = new Context()
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
+  installTestExecutor(ctx)
   let parent!: ReturnType<typeof createScope>
   await ctx.plugin(Object.assign((inner: Context) => {
     parent = createScope(inner, { agent: 'parent' })
@@ -158,8 +176,12 @@ export function apply(ctx, config) {
   try {
     await ctx.plugin(Loader)
     await ctx.plugin(SessionProjectionRegistry)
+    // 0.2.2 AgentRegistry 依赖 sessionProjections，AgentPresets 又依赖 agents；
+    // 两版均有的默认导出按序挂载，0.2.1 对多出的 agents 服务无反向影响。
+    await ctx.plugin(AgentRegistry)
     await ctx.plugin(SystemPrompt, { personaPrefix: '' })
     await ctx.plugin(ToolRuntime)
+    installTestExecutor(ctx)
     await ctx.plugin(AgentPresets, { default: 'base' })
     await ctx.agentPresets.register({
       id: 'base',

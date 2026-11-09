@@ -30,9 +30,16 @@ const settledBlock = {
   callView: null, resultView: null, subCalls: [],
 } as unknown as ToolResultNode
 
+// 0.2.2 起 GlobalStandardProps 新增必填 useContextMenu（上下文菜单钩子）；本卡不消费。
+// 用可展开对象透传：0.2.1 旧 Props 无此座，JSX 字面量会触发 excess-property 报错，展开则不会。
+const hostCompatProps = {
+  useContextMenu: (() => undefined) as never,
+}
+
 function renderCard(phase: 'start' | 'result', block: StartedToolCall | ToolResultNode, openChild: (address: SubagentAddress) => void = () => {}) {
   return render(
     <DelegateCard
+      {...hostCompatProps}
       callId="c1"
       toolName="team_delegate"
       // 0.1.7 起 phase 与 block 是关联判别对，独立传两个联合无法直接赋值；按 phase 派生关联对象展开（宿主 spec 先例）。

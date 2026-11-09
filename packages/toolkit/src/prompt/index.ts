@@ -21,6 +21,11 @@ const BASE_SECTION = `prompt-stack:${BASE_LAYER}`
 const IDENTITY_SECTION = 'harness:identity'
 const NATIVE_IDENTITY_TEXT = 'You are an AI agent powered by DeepSeek Harness.'
 
+/** 0.2.2 宿主在 AssembleContext 上携带的模型选择；本地结构类型兼容 0.2.1 声明。 */
+type AssemblyModelContext = AssembleContext & {
+  modelSelection?: Readonly<{ provider: string; model: string }>
+}
+
 /** 运行时层视图：setupPrompt 只消费 get/getIdentity + subscribe，不关心存储细节（测试可注入假实现）。 */
 export interface LayerView {
   get(): LayerConfig[]
@@ -123,8 +128,9 @@ export function setupPrompt(ctx: Context, config: { source: LayerView; rules: Ru
   const pinned = new WeakMap<Agent, { sessionId: unknown; provider: string | undefined; model: string | undefined }>()
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next()
-    let provider = assembled.variables.provider ?? context.agent?.options?.provider
-    let model = assembled.variables.model ?? context.agent?.options?.model
+    const selection = (context as AssemblyModelContext).modelSelection
+    let provider = selection?.provider ?? assembled.variables.provider ?? context.agent?.options?.provider
+    let model = selection?.model ?? assembled.variables.model ?? context.agent?.options?.model
     const agent = context.agent
     if (agent !== undefined) {
       const cached = pinned.get(agent)

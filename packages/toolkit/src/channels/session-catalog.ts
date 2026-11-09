@@ -3,8 +3,10 @@
  * （六服务均为可选，惰性解析）。
  *
  * 标题链路与 web session.list 一致（deepseek-harness packages/api/session-controller/src/list.ts）：
- *  - live 会话：sessionProjections.cachedSnapshot(session) 的 title 投影；投影服务缺席时
- *    sessionTitle fold 兜底（同源 session/title 日志事件，结果等价）。
+ *  - live 会话：sessionProjections.snapshot(session, ['title']) 的 title 投影（0.2.1/0.2.2
+ *    共有接口；cachedSnapshot 在 0.2.2 仍保留但已废弃、可能返回过期或缺省键，故 live
+ *    标题改用 snapshot 主动计算）；
+ *    投影服务缺席时 sessionTitle fold 兜底（同源 session/title 日志事件，结果等价）。
  *  - 冷会话：sessionQuery.listSessions() 取 header（不激活 Agent），
  *    sessionProjectionCache.cachedSnapshot(header) ?? cachedPredecessorTitle(header)
  *    读持久化 title 投影（零 I/O 列表读，不 resume 会话；seeded/unseeded 一视同仁，
@@ -35,9 +37,9 @@ export interface CatalogSessionTitle {
   get(session: CatalogLiveSession): { title: string } | undefined
 }
 
-/** 宿主 sessionProjections 服务窄化：web live 列表行同款投影读。 */
+/** 宿主 sessionProjections 服务窄化：web live 列表行同款投影读（0.2.1/0.2.2 共有 snapshot）。 */
 export interface CatalogSessionProjections {
-  cachedSnapshot(session: CatalogLiveSession): { values: Record<string, unknown> } | undefined
+  snapshot(session: CatalogLiveSession, keys?: readonly string[]): { values: Record<string, unknown> }
 }
 
 /** 宿主 SessionHeader 窄化（投影缓存读的身份见证 + cwd 回退来源）。 */
@@ -115,7 +117,7 @@ export function createSessionCatalog(resolve: () => CatalogServices): SessionCat
       return workspace.sessionIds.map((id) => {
         const live = sessions?.get(id)
         if (live !== undefined) {
-          const title = sessionProjections?.cachedSnapshot(live)?.values.title
+          const title = sessionProjections?.snapshot(live, ['title']).values.title
             ?? sessionTitle?.get(live)?.title
           return { sessionId: String(id), title: displayTitleOf(title, live.header?.cwd, id) }
         }
