@@ -2,6 +2,8 @@
 
 > 2026-09-10 自 AGENTS.md 拆出；每次发布后在此追加一条，保持最新在最前。
 
+已发布（2026-12-02）：`dsh-agent-toolkit@0.4.17` + `@dsh-agent-toolkit/token-usage@0.5.4` 已发布到官方 registry（dsh 0.2.1-rc.2 / 0.2.2-rc.1 / 0.2.2-rc.5 三宿主兼容：①`team_delegate` 同时提供 rc.5 顶层请求字段与旧宿主直读的非枚举 `request`，避免外部 provider rest/spread 泄漏兼容字段；②cron 存量挂载改用三版本共有的 `agents.list()`，统一复用 `attach()` 门控并保留去重/HMR；③委派卡改用独立 locale NS `agent-toolkit-delegate`，子会话跳转以 `mode: 'unknown'` 兼容 rc.5 模式校验；④两包新增 type-only zod 4.4.3/4.6.6 `domainTable` 结构重载，无依赖或 usage 运行时变更。三宿主完整门禁均为 toolkit 1062 passed/2 skipped（90 文件）、usage 93/93（16 文件）、两包 typecheck 与全部 bundle 通过；rc.5 真实 Web 六项冒烟及预存主 Agent 冷启动枚举验证通过；发布脚本 test/typecheck/bundle/tarball 核查通过，toolkit tarball 将 usage 依赖正确改写为 `^0.5.4`，npm view 复查确认 0.4.17 与 0.5.4 均可见；spec/plan 已归档 specs/archive/ 与 plans/archive/（2026-12-01 dsh-0.2.2-rc5-compat））。
+
 已发布（2026-11-09）：`dsh-agent-toolkit@0.4.16` 已发布到官方 registry（dsh 0.2.1-rc.2 / 0.2.2-rc.1 双宿主兼容：①组装期模型来源按 `context.modelSelection → assembled.variables → agent.options` 回退并保持首条消息钉住；②live `/sessions` 标题迁移到两版共有的 `sessionProjections.snapshot(session, ['title'])`，冷会话链不变；③测试替身补齐 `deleteMany`、浏览器宿主属性与 AgentRegistry/可选执行器组合；④新增隔离的 `scripts/compat-check.ps1` 双宿主导出门禁，并修复发布脚本遇 npm stderr 警告时的 PowerShell 5.1 中断；两版门禁均为 toolkit 1060 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck 与全部 bundle 通过，tarball 核查通过，npm view 复查确认 0.4.16 可见）。注：usage 包源码无变化，未发布新版。
 
 已发布（2026-10-30）：`dsh-agent-toolkit@0.4.15` 已发布到官方 registry（飞书过程区流式修复：①`processMaxBytes` 超限由滑动截尾改为 base/len/carry 前缀续卡，消除非前缀整窗更新导致的打字机停止；②关流重放与失败恢复统一使用本卡已提交切片，空剩余片段不建空面板；③已封闭 reasoning 仅追加权威缺失后缀，超限过程段冻结以避免原位改写使跨卡偏移失效；门禁 toolkit 1057 passed/2 skipped（89 文件）、usage 93/93（16 文件）、两包 typecheck、toolkit bundle 与 tarball 核查通过，npm view 复查确认 0.4.15 可见）。注：usage 包源码无变化，未发布新版。
