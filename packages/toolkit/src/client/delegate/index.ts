@@ -13,7 +13,7 @@ import { en, NS, zh, type AgentTeamKey } from './locales.ts'
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface LocaleNamespaceMap {
     /** 委派卡文案。 */
-    'agent-team': AgentTeamKey
+    'agent-toolkit-delegate': AgentTeamKey
   }
 }
 

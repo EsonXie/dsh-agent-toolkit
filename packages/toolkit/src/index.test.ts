@@ -107,7 +107,7 @@ function makeCtx(onDomainClose: (name: string) => void = () => {}): ApplyHarness
       },
     },
     credentials: { set: vi.fn(async () => {}), resolve: vi.fn(async () => undefined), unset: vi.fn(async () => {}) },
-    agents: { create: vi.fn(), resume: vi.fn(), roots: () => [] },
+    agents: { create: vi.fn(), resume: vi.fn(), list: () => [] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'spawn', model: 'deepseek-chat' }) },
     llm: { listProviders: () => [], listModels: () => Promise.resolve([]) },
     get: () => undefined,

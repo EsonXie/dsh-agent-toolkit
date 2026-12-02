@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import type { SubagentActivation, SubagentActivationSpec, SubagentResult } from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivation, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import type { AgentRecord } from '../agents/store.ts'
 import { createActiveRoutes, type ActiveRoutes, type DelegateRoute } from './active.ts'
-import { createDelegateTool, type DelegateToolDeps } from './tool.ts'
+import { createDelegateTool, type CompatibleSubagentActivationSpec, type DelegateToolDeps } from './tool.ts'
 
 const ROSTER: AgentRecord[] = [
   { id: 'main', name: '主 Agent' },
@@ -26,6 +26,7 @@ function fakeActivation(
   const state = { disposed: false }
   return {
     childId: childId as never,
+    name: childId,
     result: Promise.resolve(result),
     dispose: () => {
       state.disposed = true
@@ -35,7 +36,7 @@ function fakeActivation(
   } as SubagentActivation & { disposed: boolean }
 }
 
-interface Captured { spec: SubagentActivationSpec }
+interface Captured { spec: CompatibleSubagentActivationSpec }
 
 function depsWith(
   activation: SubagentActivation,
@@ -80,6 +81,12 @@ test('成功委派：spec 字段正确（preset/maxDepth/delivery），返回规
   expect(request.maxDepth).toBe(1)
   expect(request.parent).toBe(parent)
   expect(request.agentOptions).toEqual({ provider: 'deepseek', model: 'deepseek-reasoner' })
+  // rc.5 扁平载荷：请求字段同时出现在 spec 顶层。
+  expect('agentPreset' in spec).toBe(false)
+  expect(spec.maxDepth).toBe(1)
+  expect(spec.parent).toBe(parent)
+  expect(spec.prompt).toEqual([{ type: 'text', text: '请审查 src/auth/' }])
+  expect(spec.agentOptions).toEqual({ provider: 'deepseek', model: 'deepseek-reasoner' })
   // persona/工具白名单由角色 preset 承载，请求里不再有这两个键。
   expect('persona' in request).toBe(false)
   expect('toolFilter' in request).toBe(false)
@@ -90,11 +97,36 @@ test('角色未配 model：不传 agentOptions；不选 preset；无 persona/too
   const captured: Captured[] = []
   const tool = createDelegateTool('team_delegate', depsWith(fakeActivation({ stopReason: 'completed', output: [] } as SubagentResult), captured))
   await callTool(tool, { role: 'worker', description: '执行', prompt: '任务' })
-  const request = captured[0]!.spec.request
+  const spec = captured[0]!.spec
+  const request = spec.request
   expect('agentPreset' in request).toBe(false)
   expect(request.agentOptions).toBeUndefined()
+  expect('agentPreset' in spec).toBe(false)
+  expect(spec.agentOptions).toBeUndefined()
   expect('persona' in request).toBe(false)
   expect('toolFilter' in request).toBe(false)
+})
+
+test('兼容载荷：旧 request 可直接读取但不进入对象展开', async () => {
+  const captured: Captured[] = []
+  const tool = createDelegateTool('team_delegate', depsWith(fakeActivation({ stopReason: 'completed', output: [] } as SubagentResult), captured))
+  await callTool(tool, { role: 'reviewer', description: '审查', prompt: '任务' })
+  const spec = captured[0]!.spec
+  expect(Object.getOwnPropertyDescriptor(spec, 'request')?.enumerable).toBe(false)
+  expect(Object.keys(spec)).not.toContain('request')
+  const spread = { ...spec } as Record<string, unknown>
+  expect(spread).not.toHaveProperty('request')
+  // 模拟 rc.5 外部 provider 的 rest 解构路径：只剥离激活元字段，其余顶层字段
+  // 整体展开给后端。可枚举的 request 会在此泄漏。使用局部 Record 结构，避免
+  // 引用旧宿主没有的新字段类型。
+  const flattened = spec as unknown as Record<string, unknown>
+  const { provider, delivery, childId, name, ...requestFields } = flattened
+  expect(requestFields).not.toHaveProperty('request')
+  // 旧宿主路径仍可直接读取嵌套 request。
+  expect(spec.request.parent).toBe(parent)
+  expect(requestFields.parent).toBe(parent)
+  expect(requestFields.maxDepth).toBe(1)
+  expect(requestFields.agentOptions).toEqual({ provider: 'deepseek', model: 'deepseek-reasoner' })
 })
 
 test('未知角色报错并列出可用角色（不含 main），且不发起委派', async () => {
@@ -238,10 +270,14 @@ test('角色 model 字段含空串：视为未配置，路由回退父 options',
     { id: 'provider-empty', name: 'ProviderEmpty', model: { provider: '', model: 'deepseek-chat' } },
   ]
   const recorded: { id: string; route: DelegateRoute }[] = []
+  const captured: Captured[] = []
   const deps: DelegateToolDeps = {
     roster: () => roster,
     provider: 'spawn',
-    startActivation: async () => fakeActivation({ stopReason: 'completed', output: [] } as SubagentResult),
+    startActivation: async (spec) => {
+      captured.push({ spec })
+      return fakeActivation({ stopReason: 'completed', output: [] } as SubagentResult)
+    },
     active: createActiveRoutes(),
     recordRoute: async (id, route) => { recorded.push({ id, route }) },
   }
@@ -252,6 +288,15 @@ test('角色 model 字段含空串：视为未配置，路由回退父 options',
   expect(a.model).toBe('deepseek-chat')
   expect(b.provider).toBe('deepseek')
   expect(b.model).toBe('deepseek-chat')
+  // 空 model 字段原样进入 agentOptions（路由才视为未配置）；顶层与嵌套保持一致。
+  expect(captured).toHaveLength(2)
+  const [bothEmpty, providerEmpty] = captured
+  expect(bothEmpty!.spec.request.agentOptions).toEqual({ provider: '', model: '' })
+  expect(bothEmpty!.spec.agentOptions).toEqual({ provider: '', model: '' })
+  expect(bothEmpty!.spec.agentOptions).toEqual(bothEmpty!.spec.request.agentOptions)
+  expect(providerEmpty!.spec.request.agentOptions).toEqual({ provider: '', model: 'deepseek-chat' })
+  expect(providerEmpty!.spec.agentOptions).toEqual({ provider: '', model: 'deepseek-chat' })
+  expect(providerEmpty!.spec.agentOptions).toEqual(providerEmpty!.spec.request.agentOptions)
   expect(recorded).toEqual([
     { id: 'child-session-1', route: { provider: 'deepseek', model: 'deepseek-chat' } },
     { id: 'child-session-1', route: { provider: 'deepseek', model: 'deepseek-chat' } },

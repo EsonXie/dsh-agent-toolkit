@@ -176,7 +176,7 @@ export function createCronTools(service: CronService): ToolDefinition[] {
  * 注册 cron_* 工具到主 Agent scope 并探测宿主 schedule 互斥（spec §1/§5）。
  * 门控：跳过 subagent（session.header.origin === 'subagent'）与 cron 执行会话（cronExcludedSessions）——
  * dsh-schedule src/index.ts:45-49 同款 agent/created 模式，
- * 外加存量 roots 立即注册（HMR 重挂后当前主会话不丢工具）。
+ * 外加 `agents.list()` 返回的存量 Agent 立即注册（HMR 重挂后当前主会话不丢工具）。
  * HMR 安全：镜像 dsh-schedule src/index.ts:44-76——attached 身份表防同一 agent 二次挂载，
  * toolkit 级 ctx.effect 卸载时 Promise.allSettled 摘下所有 agent 上挂的工具
  * （agent.ctx 属宿主、长于 toolkit fiber，仅靠 agent.ctx.effect 会在重挂时残留）。
@@ -190,7 +190,7 @@ export function setupCronTools(ctx: Context, tools: ToolDefinition[], cronExclud
       if (stopping || attached.has(agent)) return
       attach(agent)
     })
-    for (const agent of ctx.agents.roots()) attach(agent)
+    for (const agent of ctx.agents.list()) attach(agent)
 
     return async () => {
       stopping = true

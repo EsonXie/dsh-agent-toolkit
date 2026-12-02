@@ -8,7 +8,7 @@ import { NS } from '../delegate/locales.ts'
 import { SubagentModelChip } from './SubagentModelChip.tsx'
 
 export function setupSubagentModelClient(ctx: Context): void {
-  // 词典由 setupDelegateClient 统一注册（同 NS 'agent-team'），此处不重复注册。
+  // 词典由 setupDelegateClient 统一注册（同 NS 'agent-toolkit-delegate'），此处不重复注册。
   ctx.slots.inject('conversation.session.header.utilities', () =>
     ctx.slots.register(
       { name: 'conversation.session.header.utilities', id: 'subagent-model', order: 10, locale: NS },

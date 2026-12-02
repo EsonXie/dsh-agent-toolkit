@@ -2,9 +2,9 @@
 
 > 本文是该功能域**现行状态**的权威描述（2026-09-10 自 AGENTS.md 拆出）；改动该域时同步本文。「为什么这样设计」的决策考古见 `docs/superpowers/specs/archive/`。
 
-## team_delegate 与 0.2.1 startActivation 模型
+## team_delegate 与三版本 startActivation 模型
 
-委派由 `team_delegate`（前台一次性）完成。dsh 0.2.1 删除 `ctx.subagents.start`，改 `ctx.subagents.startActivation(spec)`：`spec = { provider, label, request, signal, delivery }`，`delivery: 'caller'` 前台等待——result 作为工具返回值回到父会话，父会话不收委派消息。请求不内联 persona/toolFilter（0.2.1 已删）也不选独立 agentPreset（会丢失父 preset 的工具面）；`maxDepth: 1` 禁止套娃（成员深度 1 再委派时 childDepth 2 > 1，provider 响亮拒绝）；角色 model 覆盖（provider/model，字段空串视为未配置）进 `request.agentOptions`。能力守卫：provider capabilities 缺 `depthLimit`/`agentOptions` 任一则响亮报错不挂载；工具随 provider 在场与否挂载/摘除（`subagent/provider-added`/`removed` 事件镜像），`provider-removed` 后再次出现可重挂。
+委派由 `team_delegate`（前台一次性）完成。dsh 0.2.1 删除 `ctx.subagents.start`，改 `ctx.subagents.startActivation(spec)`；0.2.1-rc.2 / 0.2.2-rc.1 读 `spec.request` 嵌套请求，0.2.2-rc.5 把 `prompt/parent/maxDepth/agentOptions` 平铺到 `spec` 顶层。同一实现同时构造两种形状：顶层字段供 rc.5 消费，另以 `Object.defineProperty` 把原请求对象挂到 `spec.request`（`enumerable: false`）供旧宿主直读；rc.5 外部 provider 路径对 `spec` 做 rest/spread，非枚举属性不会进入后端请求，避免严格校验 provider 拒绝额外字段。`delivery: 'caller'` 前台等待——result 作为工具返回值回到父会话，父会话不收委派消息。请求不内联 persona/toolFilter（0.2.1 已删）也不选独立 agentPreset（会丢失父 preset 的工具面）；`maxDepth: 1` 禁止套娃（成员深度 1 再委派时 childDepth 2 > 1，provider 响亮拒绝）；角色 model 覆盖（provider/model，字段空串视为未配置）进 `request.agentOptions`（rc.5 下同时出现在顶层 `agentOptions`）。能力守卫：provider capabilities 缺 `depthLimit`/`agentOptions` 任一则响亮报错不挂载；工具随 provider 在场与否挂载/摘除（`subagent/provider-added`/`removed` 事件镜像），`provider-removed` 后再次出现可重挂。
 
 ## 角色组合：子 scope 叠加 persona 与工具白名单
 
@@ -22,6 +22,10 @@
 ## 路由持久化与子会话 chip
 
 委派路由持久域 `dsh_agent_toolkit_routes`（表 `routes`，key=childSessionId），schema 单一来源在 `src/delegate/routes.ts`；子会话头部 chip 经 `GET /dsh-agent-toolkit/api/delegate/route` 读取。浏览器半委派卡含 `provider / model` chip：运行中读在途端点（`src/delegate/active.ts` 进程内 ActiveRoutes，`startActivation` 前写入、try/finally settle 后删除，HMR/重启即清空），结束后读 presentationMeta 兜底。路由解析与 spawn driver `resolveChildAgentOptions` 同源：角色覆盖 ?? 父 options，字段空串视为未配置，任一缺失整体省略。
+
+## 浏览器半：委派卡命名空间与子会话跳转
+
+委派卡是 `tool.call.toolview` 的 keyed 渲染器（固定 key `team_delegate`）；locale 使用插件自有 NS `agent-toolkit-delegate`，不占用 rc.5 内置 `ui-agent-team` 的 `agent-team` NS——重复注册同一 NS 的 zh/en 会让整个浏览器半启动失败。presentationMeta 携带 `{ role, runId, childSessionId, provider, model }`，卡内 `provider / model` chip 结束后读该 meta、运行中读 ActiveRoutes。子会话跳转使用 `mode: 'unknown'`，由宿主按实际 `one-shot`/`continuable` 校验；rc.5 对与真实模式不符的显式 mode 会以 `subagent/unauthorized` 拒绝，故不写死 `one-shot`。
 
 ## 名册段
 

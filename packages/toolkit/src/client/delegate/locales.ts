@@ -1,5 +1,5 @@
-/** agent-team 浏览器半文案：zh 为真源，en 键集严格一致。 */
-export const NS = 'agent-team'
+/** agent-toolkit-delegate 浏览器半文案：zh 为真源，en 键集严格一致。 */
+export const NS = 'agent-toolkit-delegate'
 
 export const zh = {
   'card.viewChild': '查看子对话',

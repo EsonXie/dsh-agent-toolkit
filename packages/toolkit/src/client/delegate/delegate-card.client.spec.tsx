@@ -99,7 +99,7 @@ test('完成后：结果文本渲染 + 「查看子对话」按钮回调 openChi
   renderCard('result', settledBlock, (address) => opened.push(address))
   expect(screen.getByText('登录页在 src/pages/login.tsx')).toBeTruthy()
   fireEvent.click(screen.getByText('查看子对话'))
-  expect(opened).toEqual([{ parentSessionId: 'parent-1', childSessionId: 'child-1', mode: 'one-shot' }])
+  expect(opened).toEqual([{ parentSessionId: 'parent-1', childSessionId: 'child-1', mode: 'unknown' }])
 })
 
 test('失败态：meta 缺 childSessionId 时不显示跳转按钮，显示错误内容', () => {

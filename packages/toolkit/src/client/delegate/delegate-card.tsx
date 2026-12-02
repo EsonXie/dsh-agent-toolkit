@@ -121,7 +121,7 @@ export function DelegateCard(props: DelegateCardProps) {
               className={css.childLink}
               onClick={(e) => {
                 e.stopPropagation()
-                openChild({ parentSessionId: sessionId, childSessionId: meta.childSessionId!, mode: 'one-shot' })
+                openChild({ parentSessionId: sessionId, childSessionId: meta.childSessionId!, mode: 'unknown' })
               }}
             >
               {t('card.viewChild')}

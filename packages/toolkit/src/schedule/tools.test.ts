@@ -125,10 +125,10 @@ describe('setupCronTools 门控与互斥探测', () => {
         }
       },
     }
-    let roots: FakeAgent[] = []
+    let liveAgents: FakeAgent[] = []
     const fiberDisposers: Array<() => void | Promise<void>> = []
     const ctx = {
-      agents: { roots: () => roots },
+      agents: { list: () => liveAgents },
       on: (event: string, listener: (payload: { agent: FakeAgent }) => void) => {
         if (event === 'agent/created') {
           listeners.push(listener)
@@ -157,14 +157,14 @@ describe('setupCronTools 门控与互斥探测', () => {
     }
     return {
       ctx, listeners, registered, warns, makeAgent, fiberDisposers,
-      setRoots: (agents: FakeAgent[]) => { roots = agents },
+      setLiveAgents: (agents: FakeAgent[]) => { liveAgents = agents },
     }
   }
 
   test('主 Agent（origin undefined）注册 5 工具；schedule_create 在场 → warn', () => {
     const world = fakeWorld({ hasScheduleCreate: true })
     const agent = world.makeAgent(undefined, 'sess-main')
-    world.setRoots([agent])
+    world.setLiveAgents([agent])
     setupCronTools(world.ctx, createCronTools(fakeService()), new Set())
     expect(world.registered).toEqual(['cron_task_create', 'cron_task_list', 'cron_task_update', 'cron_task_delete', 'cron_task_trigger'])
     expect(world.warns.some((m) => m.includes('schedule_create'))).toBe(true)
@@ -172,7 +172,7 @@ describe('setupCronTools 门控与互斥探测', () => {
 
   test('subagent 与 cron 执行会话不注册', () => {
     const world = fakeWorld()
-    world.setRoots([world.makeAgent('subagent', 'sess-sub'), world.makeAgent(undefined, 'sess-owned')])
+    world.setLiveAgents([world.makeAgent('subagent', 'sess-sub'), world.makeAgent(undefined, 'sess-owned')])
     setupCronTools(world.ctx, createCronTools(fakeService()), new Set(['sess-owned']))
     expect(world.registered).toEqual([])
   })
@@ -188,7 +188,7 @@ describe('setupCronTools 门控与互斥探测', () => {
   test('HMR 重挂：fiber 卸载清理 agent 工具后可再次挂载，不抛重复注册', async () => {
     const world = fakeWorld()
     const agent = world.makeAgent(undefined, 'sess-main')
-    world.setRoots([agent])
+    world.setLiveAgents([agent])
     // fiber 1：主 Agent 注册 5 工具。
     setupCronTools(world.ctx, createCronTools(fakeService()), new Set())
     expect(world.registered).toHaveLength(5)
@@ -200,10 +200,10 @@ describe('setupCronTools 门控与互斥探测', () => {
     expect(world.registered).toHaveLength(5)
   })
 
-  test('同一 agent 重复 attach（roots 快照 + agent/created 双路径）只注册一次', () => {
+  test('同一 agent 重复 attach（list 快照 + agent/created 双路径）只注册一次', () => {
     const world = fakeWorld()
     const agent = world.makeAgent(undefined, 'sess-main')
-    world.setRoots([agent])
+    world.setLiveAgents([agent])
     setupCronTools(world.ctx, createCronTools(fakeService()), new Set())
     for (const listener of world.listeners) listener({ agent })
     expect(world.registered.filter((n) => n === 'cron_task_create')).toHaveLength(1)
@@ -212,7 +212,7 @@ describe('setupCronTools 门控与互斥探测', () => {
   test('agent.ctx 卸载：disposer 运行，工具从注册表移除', () => {
     const world = fakeWorld()
     const agent = world.makeAgent(undefined, 'sess-main')
-    world.setRoots([agent])
+    world.setLiveAgents([agent])
     setupCronTools(world.ctx, createCronTools(fakeService()), new Set())
     expect(agent.effects).toHaveLength(1)
     agent.effects[0]()

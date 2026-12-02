@@ -5,9 +5,38 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import type { SubagentActivation, SubagentActivationSpec, SubagentResult } from '@deepseek-ai/dsh-subagent'
+import type {
+  SubagentActivation, SubagentActivationSpec, SubagentResult, SubagentStartRequest,
+} from '@deepseek-ai/dsh-subagent'
 import { isTeamVisible, type AgentRecord } from '../agents/store.ts'
 import type { ActiveRoutes, DelegateRoute } from './active.ts'
+
+/** 委派请求字段：与激活元字段（provider/label/signal/delivery/childId）正交。 */
+type DelegateStartRequest = Omit<SubagentStartRequest, 'label' | 'signal'>
+
+/** 三版本兼容的 activation 参数：rc.5 读平铺顶层字段，旧宿主读非枚举 request。 */
+export type CompatibleSubagentActivationSpec =
+  & SubagentActivationSpec
+  & DelegateStartRequest
+  & { readonly request: DelegateStartRequest }
+
+/**
+ * 构造三版本兼容的 activation 参数。
+ * 请求字段平铺为 spec 自有可枚举顶层属性（rc.5 读取）；旧宿主消费的 request
+ * 以非枚举属性挂载，避免 rc.5 外部 provider 的 rest/spread 将其泄漏给后端。
+ */
+function compatibleActivationSpec(input: {
+  provider: string
+  label: string
+  request: DelegateStartRequest
+  signal: AbortSignal
+  delivery: 'caller'
+}): CompatibleSubagentActivationSpec {
+  const { provider, label, request, signal, delivery } = input
+  const spec = { ...request, provider, label, signal, delivery } as CompatibleSubagentActivationSpec
+  Object.defineProperty(spec, 'request', { value: request, enumerable: false })
+  return spec
+}
 
 /** createDelegateTool 的外部依赖。 */
 export interface DelegateToolDeps {
@@ -16,7 +45,7 @@ export interface DelegateToolDeps {
   /** ctx.subagents 的 provider 名（默认 'spawn'）。 */
   readonly provider: string
   /** 0.2.1：persona/白名单由 role-composition 在 agent/created 时叠加到子 scope。 */
-  readonly startActivation: (spec: SubagentActivationSpec) => Promise<SubagentActivation>
+  readonly startActivation: (spec: CompatibleSubagentActivationSpec) => Promise<SubagentActivation>
   /** 在途表：运行中委派卡 chip 的数据源。 */
   readonly active: ActiveRoutes
   /** 持久路由写入（子会话头部 chip 数据源）；实现方保证不抛错语义由调用处 catch 兜底。 */
@@ -144,7 +173,7 @@ export function createDelegateTool(toolName: string, deps: DelegateToolDeps) {
       if (!role) {
         throw new Error(`未知角色 "${args.role}"。可用角色：${roster.map(r => r.id).join(', ')}`)
       }
-      const spec: SubagentActivationSpec = {
+      const spec = compatibleActivationSpec({
         provider: deps.provider,
         label: `role:${role.id}: ${args.description}`,
         request: {
@@ -159,7 +188,7 @@ export function createDelegateTool(toolName: string, deps: DelegateToolDeps) {
         },
         signal: exec.signal,
         delivery: 'caller', // 前台等待：result 作为工具返回，父会话不收委派消息
-      }
+      })
       // 路由解析与 spawn driver resolveChildAgentOptions 同源：角色覆盖 ?? 父 options。
       // 字段为空串视为未配置；任一缺失整体省略（不猜部署默认——显示错值比不显示更糟）。
       const route: DelegateRoute | undefined =

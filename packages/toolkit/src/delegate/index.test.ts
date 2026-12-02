@@ -1,11 +1,12 @@
 import { describe, expect, test, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import type { SubagentActivation, SubagentActivationSpec, SubagentProvider, SubagentResult } from '@deepseek-ai/dsh-subagent'
+import type { SubagentActivation, SubagentProvider, SubagentResult } from '@deepseek-ai/dsh-subagent'
 import type { AgentRecord } from '../agents/store.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { setupDelegate } from './index.ts'
 import { createActiveRoutes } from './active.ts'
 import { teamSectionText } from './index.ts'
+import type { CompatibleSubagentActivationSpec } from './tool.ts'
 
 const ROSTER = [
   { id: 'main', name: '主 Agent' },
@@ -67,7 +68,7 @@ function fakeProvider(capabilities: Record<string, boolean>): SubagentProvider {
 function fakeDelegateCtx(provider: SubagentProvider | undefined) {
   const registeredTools: { name: string; execute?: (a: unknown, e: unknown) => Promise<unknown> }[] = []
   const errors: string[] = []
-  const capturedSpecs: SubagentActivationSpec[] = []
+  const capturedSpecs: CompatibleSubagentActivationSpec[] = []
   const handlers: Record<string, (...args: never[]) => unknown> = {}
   const ctx = {
     tools: {
@@ -86,7 +87,7 @@ function fakeDelegateCtx(provider: SubagentProvider | undefined) {
     subagents: {
       getProvider: () => provider,
       // 假 startActivation：捕获 spec 并返回已完成 activation（0.2.1 委派入口）。
-      startActivation: async (spec: SubagentActivationSpec): Promise<SubagentActivation> => {
+      startActivation: async (spec: CompatibleSubagentActivationSpec): Promise<SubagentActivation> => {
         capturedSpecs.push(spec)
         return {
           childId: 'child-1' as never,
@@ -131,6 +132,9 @@ describe('setupDelegate', () => {
     expect(spec.delivery).toBe('caller')
     expect('agentPreset' in spec.request).toBe(false)
     expect(spec.request.maxDepth).toBe(1)
+    expect('agentPreset' in spec).toBe(false)
+    expect(spec.maxDepth).toBe(1)
+    expect(spec.parent).toBe(parent)
     expect(fake.errors).toEqual([])
   })
 

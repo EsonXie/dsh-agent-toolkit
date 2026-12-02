@@ -38,7 +38,7 @@ function makeCtx(permissionPresets?: unknown): Context {
     },
     effect: () => {},
     on: vi.fn(() => () => {}),
-    agents: { create: vi.fn(), resume: vi.fn(), get: vi.fn(() => undefined), roots: () => [] },
+    agents: { create: vi.fn(), resume: vi.fn(), get: vi.fn(() => undefined), list: () => [] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'spawn', model: 'deepseek-chat' }) },
     get: vi.fn((name: string) => (name === 'permissionPresets' ? permissionPresets : undefined)),
   } as unknown as Context
