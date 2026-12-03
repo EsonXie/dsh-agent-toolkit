@@ -181,6 +181,7 @@ describe('Config 默认值', () => {
       processPanelMode: 'mixed',
       toolResults: true,
       toolResultMaxChars: 200,
+      titleMaxAttempts: 2,
     })
     expect(config.agentTeamPreset).toEqual({
       enabled: true,
@@ -253,6 +254,14 @@ describe('Config 默认值', () => {
     expect(() => Config({ feishu: { toolResultMaxChars: 0 } })).toThrow()
     expect(() => Config({ feishu: { toolResultMaxChars: -5 } })).toThrow()
     expect(Config({ feishu: { toolResultMaxChars: 1 } }).feishu.toolResultMaxChars).toBe(1)
+  })
+
+  test('feishu.titleMaxAttempts：默认 2，0 关闭与 3 原样保留，负数/小数拒绝', () => {
+    expect(Config({}).feishu.titleMaxAttempts).toBe(2)
+    expect(Config({ feishu: { titleMaxAttempts: 0 } }).feishu.titleMaxAttempts).toBe(0)
+    expect(Config({ feishu: { titleMaxAttempts: 3 } }).feishu.titleMaxAttempts).toBe(3)
+    expect(() => Config({ feishu: { titleMaxAttempts: -1 } })).toThrow()
+    expect(() => Config({ feishu: { titleMaxAttempts: 1.5 } })).toThrow()
   })
 
   test('feishu 调试日志三键：默认开启、默认目录为空（解析到 ~/.dsh/logs/feishu-debug）、默认保留 7 天', () => {

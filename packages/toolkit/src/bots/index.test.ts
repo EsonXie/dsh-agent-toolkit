@@ -8,6 +8,7 @@ import type { ApprovalOutcome, ApprovalRequestLike } from '../channels/approval/
 import type { QuestionAnswerLike, QuestionRequestLike } from '../channels/questions/center.ts'
 import { createAgentsPort } from '../channels/agents-port.ts'
 import { BotRuntime } from '../channels/runtime.ts'
+import type { SessionRuntime } from '../channels/ports.ts'
 
 vi.mock('../channels/agents-port.ts', async (importOriginal) => {
   const original = await importOriginal<typeof import('../channels/agents-port.ts')>()
@@ -39,6 +40,7 @@ function makeConfig(approval: boolean, questions = true): BotsModuleConfig {
     processPanelMode: 'mixed',
     toolResults: true,
     toolResultMaxChars: 200,
+    titleMaxAttempts: 2,
   }
 }
 
@@ -88,7 +90,7 @@ function makeDeps(overrides: Partial<BotsDeps> = {}): BotsDeps {
   }
 }
 
-function makeCtx(permissionPresets?: unknown): { ctx: Context; on: ReturnType<typeof vi.fn> } {
+function makeCtx(permissionPresets?: unknown, sessionTitle?: unknown): { ctx: Context; on: ReturnType<typeof vi.fn> } {
   const on = vi.fn(() => () => {})
   const ctx = {
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
@@ -97,7 +99,11 @@ function makeCtx(permissionPresets?: unknown): { ctx: Context; on: ReturnType<ty
     credentials: { set: vi.fn(async () => {}), resolve: vi.fn(async () => undefined), unset: vi.fn(async () => {}) },
     agents: { create: vi.fn(), resume: vi.fn(), get: vi.fn(() => undefined) },
     agentDefaultModel: { currentSelection: () => ({ provider: 'spawn', model: 'deepseek-chat' }) },
-    get: vi.fn((name: string) => (name === 'permissionPresets' ? permissionPresets : undefined)),
+    get: vi.fn((name: string) => {
+      if (name === 'permissionPresets') return permissionPresets
+      if (name === 'sessionTitle') return sessionTitle
+      return undefined
+    }),
     inject: () => {},
   } as unknown as Context
   return { ctx, on }
@@ -229,5 +235,134 @@ describe('setupBots cron 排除集接线', () => {
     const { ctx } = makeCtx()
     setupBots(ctx, makeConfig(true), makeDeps())
     expect(vi.mocked(createAgentsPort).mock.calls[0]![2]).toBeUndefined()
+  })
+})
+
+interface FakeSession {
+  header: { id: string }
+}
+
+interface FakeSessionEvent {
+  type: string
+  data: Record<string, unknown>
+}
+
+function fakeSessionRuntime(sessionId: string): SessionRuntime {
+  return {
+    botId: 'b1',
+    chatId: 'c1',
+    sessionId,
+    initiatorOpenId: 'u1',
+    agent: {
+      sessionId,
+      followup: () => {},
+      cancel: () => {},
+      whenIdle: async () => {},
+      dispose: async () => {},
+    },
+    reply: undefined,
+    inflight: undefined,
+    tail: Promise.resolve(),
+    turn: undefined,
+    retiring: false,
+  }
+}
+
+describe('setupBots 标题恢复接线', () => {
+  /** 启动真实 runtime（spy startAll 只捕获实例），返回实例与插件清理句柄。 */
+  async function boot(config: BotsModuleConfig, ctx: Context): Promise<{ runtime: BotRuntime; cleanup: () => Promise<void> }> {
+    const instances: BotRuntime[] = []
+    const spy = vi.spyOn(BotRuntime.prototype, 'startAll').mockImplementation(async function (this: BotRuntime) {
+      instances.push(this)
+    })
+    try {
+      const cleanup = setupBots(ctx, config, makeDeps())
+      await vi.waitFor(() => { expect(instances).toHaveLength(1) })
+      return { runtime: instances[0]!, cleanup }
+    } finally {
+      spy.mockRestore()
+    }
+  }
+
+  function sessionEventHandler(on: ReturnType<typeof vi.fn>): (session: FakeSession, event: FakeSessionEvent) => void {
+    return registrationsOf(on, 'session/event')[0]!.handler as (session: FakeSession, event: FakeSessionEvent) => void
+  }
+
+  test('自有 session 的 request/header：先交出站真实事件流，再交标题恢复器 refresh；非自有 session 不调用', async () => {
+    const refresh = vi.fn(async (_session: FakeSession, _signal?: AbortSignal) => ({ source: { kind: 'provider' } }))
+    const service = { get: vi.fn(() => undefined), refresh }
+    const { ctx, on } = makeCtx(undefined, service)
+    const { runtime, cleanup } = await boot(makeConfig(true), ctx)
+    runtime.sessions.set('own', fakeSessionRuntime('own'))
+    const outbound = vi.spyOn(runtime.outbound, 'handleSessionEvent')
+    const handler = sessionEventHandler(on)
+    const session: FakeSession = { header: { id: 'own' } }
+    const event: FakeSessionEvent = { type: 'request/header', data: {} }
+
+    handler(session, event)
+
+    expect(outbound).toHaveBeenCalledWith('own', event)
+    await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
+    expect(refresh.mock.calls[0]![0]).toBe(session)
+    expect(service.get).toHaveBeenCalledWith(session)
+
+    handler({ header: { id: 'foreign' } }, event)
+    await Promise.resolve()
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await cleanup()
+  })
+
+  test('session/disposed：该会话 pending refresh 收到 abort，被取消的轮次不再重试', async () => {
+    let captured: AbortSignal | undefined
+    const refresh = vi.fn((_session: FakeSession, signal?: AbortSignal) => new Promise<never>((_resolve, reject) => {
+      captured = signal
+      signal?.addEventListener('abort', () => reject(new Error('aborted')))
+    }))
+    const service = { get: vi.fn(() => undefined), refresh }
+    const { ctx, on } = makeCtx(undefined, service)
+    const { runtime, cleanup } = await boot(makeConfig(true), ctx)
+    runtime.sessions.set('own', fakeSessionRuntime('own'))
+    const handler = sessionEventHandler(on)
+    const disposed = registrationsOf(on, 'session/disposed')[0]!.handler as (session: FakeSession) => void
+
+    handler({ header: { id: 'own' } }, { type: 'request/header', data: {} })
+    await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
+    expect(captured?.aborted).toBe(false)
+
+    disposed({ header: { id: 'own' } })
+    expect(captured?.aborted).toBe(true)
+    // 被取消的轮次在 refresh 因 abort 拒绝后不得再发起第二次尝试。
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(refresh).toHaveBeenCalledTimes(1)
+    await cleanup()
+  })
+
+  test('卸载取消标题恢复：pending refresh 收到 abort，清理函数等待其结算后才完成', async () => {
+    let captured: AbortSignal | undefined
+    let aborted!: () => void
+    const sawAbort = new Promise<void>((resolve) => { aborted = resolve })
+    const refresh = vi.fn((_session: FakeSession, signal?: AbortSignal) => new Promise<never>((_resolve, reject) => {
+      captured = signal
+      signal?.addEventListener('abort', () => {
+        aborted()
+        reject(new Error('aborted'))
+      })
+    }))
+    const service = { get: vi.fn(() => undefined), refresh }
+    const { ctx, on } = makeCtx(undefined, service)
+    const { runtime, cleanup } = await boot(makeConfig(true), ctx)
+    runtime.sessions.set('own', fakeSessionRuntime('own'))
+    const handler = sessionEventHandler(on)
+
+    handler({ header: { id: 'own' } }, { type: 'request/header', data: {} })
+    await vi.waitFor(() => { expect(refresh).toHaveBeenCalledTimes(1) })
+    expect(captured?.aborted).toBe(false)
+
+    let settled = false
+    const done = cleanup().then(() => { settled = true })
+    await sawAbort
+    expect(captured?.aborted).toBe(true)
+    await done
+    expect(settled).toBe(true)
   })
 })

@@ -64,6 +64,7 @@
 | `feishu.processPanelMode` | string | `mixed` | 过程区展示模式：`mixed` = 思考与工具调用合并为整 turn 一张折叠面板；`split` = 按 step 分两张面板，标题分别为「步骤 N · 思考」「步骤 N · 工具调用」。非法值回落 `mixed` 并记 warn |
 | `feishu.toolResults` | boolean | `true` | 是否展示工具结果详情；`false` 时成功/失败状态仍原位更新，但只显示类别完成语/失败语，不附加结果正文（摘要压成一行并受 `feishu.toolResultMaxChars` 截断） |
 | `feishu.toolResultMaxChars` | number | `200` | 工具结果摘要截断字符数（最小 1，超出追加省略号） |
+| `feishu.titleMaxAttempts` | number | `2` | 飞书自有 bot 会话在首个 `request/header` 后显式刷新标题的最大尝试次数（非负整数，默认 2；仅 `refresh` 抛错才重试，其它返回即结束）。已有 `provider`/`user` 标题不刷新；最终失败保留 fallback 并记 warn。`0` 关闭主动恢复、保留宿主原生行为。详见 [飞书渠道](../domains/feishu.md) |
 | `feishu.registerAppTimeoutMs` | number | `600000` | 扫码一键创建应用的轮询超时（毫秒，默认 10 分钟） |
 | `feishu.processingReactionEmoji` | string | `OneSecond` | 「处理中」表情回复的 emoji_type |
 | `feishu.errorDetailMaxChars` | number | `500` | 回传飞书的错误摘要最大字符数 |

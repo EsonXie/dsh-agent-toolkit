@@ -35,12 +35,13 @@ import { createScopeJoiner, type ScopeJoiner } from '../channels/scope-joiner.ts
 import { createToolsScope } from '../channels/tool-scope.ts'
 import { createApprovalAnswerer } from '../channels/approval/answerer.ts'
 import { createQuestionAnswerer } from '../channels/questions/answerer.ts'
+import { createSessionTitleRecovery, type SessionTitleRecoveryService } from '../channels/session-title-recovery.ts'
 import { createPresetApplier } from './permission-preset.ts'
 import { createApiHandler } from './api.ts'
 import { RegisterAppService } from './register-app.ts'
 import type { Binding, BotRecord } from './store.ts'
 
-/** project-bot Config 的 22 个全局可调参数：9 个字段名不变（schemastery 定义与默认值源：archive/2026-08-26-merged-plugins/project-bot/src/index.ts:38-45，由 Task 15 平移进 suite Config）；docMaxBytes 与 debugLog/debugLogDir/debugLogRetentionDays 为 Task 5 新增（非 archive 平移）；questionTimeoutMs/approvalTimeoutMs 为 0.4.7 新增（问答卡/审批卡超时自动结束）；sessionsPageSize 为 /sessions 分页新增；imageUpload 为出站图片上传正显新增；processPanelMode/toolResults/toolResultMaxChars 为流式卡展示优化新增。 */
+/** project-bot Config 的 23 个全局可调参数：9 个字段名不变（schemastery 定义与默认值源：archive/2026-08-26-merged-plugins/project-bot/src/index.ts:38-45，由 Task 15 平移进 suite Config）；docMaxBytes 与 debugLog/debugLogDir/debugLogRetentionDays 为 Task 5 新增（非 archive 平移）；questionTimeoutMs/approvalTimeoutMs 为 0.4.7 新增（问答卡/审批卡超时自动结束）；sessionsPageSize 为 /sessions 分页新增；imageUpload 为出站图片上传正显新增；processPanelMode/toolResults/toolResultMaxChars 为流式卡展示优化新增；titleMaxAttempts 为飞书自有会话标题恢复新增。 */
 export interface BotsModuleConfig {
   /** 卡片流式更新节流间隔（毫秒）。 */
   cardUpdateThrottleMs: number
@@ -86,6 +87,8 @@ export interface BotsModuleConfig {
   toolResults: boolean
   /** 工具结果摘要截断字符数。 */
   toolResultMaxChars: number
+  /** 飞书自有会话标题恢复：首个 request/header 后最多显式 refresh 次数（0 关闭主动恢复）。 */
+  titleMaxAttempts: number
 }
 
 /** setupBots 的宿主接线依赖（registry 供运行时委派/API 消费；bots/bindings 为插件入口打开的 project_bot 表句柄）。 */
@@ -100,7 +103,7 @@ export interface BotsDeps {
 }
 
 /**
- * 装配 bot 运行时。返回值是卸载排空句柄（等启动链落定 + stopAll 排空在飞会话与出站链）：
+ * 装配 bot 运行时。返回值是卸载排空句柄（等启动链落定 + 排空标题恢复器 + stopAll 排空在飞会话与出站链）：
  * 插件入口必须把它作为 project_bot domain 的 `openDomainSafely` beforeClose 传入——cordis
  * 的 disposer 并发执行（`Fiber._unload` = `Promise.all`），单靠注册顺序无法保证 drain 先于
  * 关域；只有同一 effect 内串行 await drain 再 close，才能避免 drain 期间的写被 closed 拒绝。
@@ -207,6 +210,17 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
   let runtime: BotRuntime | undefined
   let started: Promise<void> = Promise.resolve()
 
+  // 标题恢复：只在飞书自有会话首个 request/header 后显式调用宿主 sessionTitle.refresh()，
+  // 由宿主 revision/supersession 接管原生自动生成；不注册第二套 provider。
+  // sessionTitle 为可选服务，每次调用惰性读取（宿主可能晚于 apply 注册）。
+  const titleRecovery = createSessionTitleRecovery({
+    ownsSession: (sessionId) => runtime?.sessions.has(sessionId) === true,
+    sessionTitle: () => ctx.get('sessionTitle', false) as SessionTitleRecoveryService | undefined,
+    maxAttempts: config.titleMaxAttempts,
+    ...(debugLog !== undefined ? { debugLog } : {}),
+    warn: log.warn,
+  })
+
   const registerAppService = new RegisterAppService({
     registerApp: (options) => import('@larksuiteoapi/node-sdk').then((lark) => lark.registerApp(options)),
     storeSecret,
@@ -248,9 +262,17 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
     log.warn(`[project-bot] 启动失败：${error instanceof Error ? error.message : String(error)}`)
   })
 
-  // 出站：持久会话事件 → runtime.outbound（session id 匹配自有 runtime，其余忽略）。
+  // 出站：持久会话事件 → runtime.outbound（session id 匹配自有 runtime，其余忽略）；
+  // 同一事件再交标题恢复器（仅处理自有会话的 request/header，其余立即忽略）。
   ctx.on('session/event', (session, event) => {
     runtime?.outbound.handleSessionEvent(String(session.header.id), event as { type: string; data: Record<string, unknown> })
+    titleRecovery.handleSessionEvent(session, event)
+  })
+
+  // 宿主销毁会话即取消其恢复轮次：标记不可重试、中止当前 refresh 并移除状态
+  // （迟到的结果不得再启动下一次尝试）。
+  ctx.on('session/disposed', (session) => {
+    titleRecovery.cancel(String(session.header.id))
   })
 
   // 出站：瞬态流式帧 → runtime.outbound（agent scoped emit，app 级订阅收到全部 agent，按自有 session 过滤）。
@@ -327,6 +349,7 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
 
   return async () => {
     await started.catch(() => undefined)
+    await titleRecovery.dispose()
     await runtime?.stopAll()
   }
 }

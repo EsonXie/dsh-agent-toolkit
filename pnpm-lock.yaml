@@ -129,6 +129,9 @@ importers:
       '@deepseek-ai/dsh-session-projection':
         specifier: link:../../deepseek-harness/packages/session/session-projection
         version: link:../../deepseek-harness/packages/session/session-projection
+      '@deepseek-ai/dsh-session-title':
+        specifier: link:../../deepseek-harness/packages/session/session-title
+        version: link:../../deepseek-harness/packages/session/session-title
       '@deepseek-ai/dsh-storage-domain':
         specifier: link:../../deepseek-harness/packages/storage/storage-domain
         version: link:../../deepseek-harness/packages/storage/storage-domain
