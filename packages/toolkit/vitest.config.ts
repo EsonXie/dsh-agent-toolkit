@@ -1,7 +1,20 @@
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, resolve } from 'node:path'
 import { defineConfig } from 'vitest/config'
+
+const requireFromConfig = createRequire(import.meta.url)
+const primitivesPackageRoot = dirname(
+  requireFromConfig.resolve('@deepseek-ai/dsh-client-ui-primitives/package.json'),
+)
+const primitivesSourceEntry = resolve(primitivesPackageRoot, 'src/client/index.ts')
+const primitivesSourceAlias = existsSync(primitivesSourceEntry)
+  ? [{ find: /^@deepseek-ai\/dsh-client-ui-primitives$/, replacement: primitivesSourceEntry }]
+  : []
 
 export default defineConfig({
   resolve: {
+    alias: primitivesSourceAlias,
     // ui-primitives is a link: devDep whose built lib keeps react/react-dom
     // external, resolving them to deepseek-harness's own node_modules copies.
     // Dedupe to the package's single React instance so component specs mounting

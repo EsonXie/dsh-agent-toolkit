@@ -26,6 +26,10 @@
 
 仓库根 `cordis.yml` 已删除旧的 `session-title-llm` 覆盖：其中 `maxInputBytes: 4096` 与 base bundle 一致（输入上限不变），`maxOutputTokens: 2048` 低于 base bundle 的 4096。删除后受支持的 0.2.1/0.2.2 宿主继承 base bundle 的 `maxOutputTokens: 4096`（输出预算 2048→4096），输入仍为 4096；toolkit 包自身 `cordis.patch.yml` 不新增全局标题 provider 配置。
 
+## 冷会话标题读取（0.3.0 兼容）
+
+`/sessions` 的冷会话标题（`channels/session-catalog.ts`）旧接口优先：`sessionProjectionCache.cachedSnapshot(header) ?? cachedPredecessorTitle(header)`；仅当旧缓存方法缺席（0.3.0 删除）时改走 `sessionProjections.getProjectionsFromCache(header, ['title'])`，当前格式无结果再以 `{ acceptLowerFormatVersion: true }` 读前代格式。仍无结果回退 `displayTitleOf`（durable title → cwd 末段 → session id）；逐行 fail-soft，live 路径继续 `snapshot(session, ['title']) ?? sessionTitle.get()`。
+
 ## 审批卡片与 ask_user
 
 飞书审批卡片（0.2.9）：bot 会话工具提权经 `channels/approval/`（ApprovalCenter 渠道无关核心 + 飞书 presenter）处理——`ctx.on('approval/request', …, { prepend: true })` 抢在 web api-proxy 前、按 sessions map 过滤自有会话（非自有 next() 透传）；按钮回调经 WS 长连接 `card.action.trigger`（同 dispatcher 注册，toast 走应答帧返回值）；仅会话发起人可批（`SessionRuntime.initiatorOpenId` 比对）；发卡锚点（0.4.6）：`SessionRuntime.replyAnchor` 由入站 dispatch 准入时写入当前触发消息 messageId，发卡带 `replyToMessageId` 经 `im.message.reply` 落在触发话题内，锚点缺席（非话题）不带键行为不变；发卡前先 `ReplyHandle.breakCard(STATUS_WAIT_APPROVAL)`：关流当前流式卡并整卡重放（状态行定格「⏸ 等待审批，后续输出见下方新卡片」），审批卡随后发出，批准后的输出在下方新卡续写；发卡失败回退 next() 不吞审批；超时自动拒绝（0.4.7）：`feishu.approvalTimeoutMs` 默认 300000（5 分钟），发卡后到点无人审批即自动拒绝（outcome `rejected`、卡片定格 rejected、operatorName 记「超时自动拒绝」），`<= 0` 关闭超时，定时器随 settle 统一清理（已处理/已 abort 不会被超时二次 settle）；开关 `feishu.approval` 默认 true；扫码建应用 addons 含 `callbacks: ['card.action.trigger']`（存量应用需在开发者后台补开卡片回传）。bot 会话统一挂 agent-team preset，工具面含 `ask_user_question`（守护：`team-preset.test.ts` 断言生成 composition 保留 `tool-ask-user` 行、`bots/index.test.ts` 断言飞书应答端注册；引导文本断言见 `router.test.ts`）；渠道引导段 `dsh-agent-toolkit:channel:guidance`（`router.ts`，order 15）在 bot 自建/resume 会话注入（`/switch` 复用宿主内存 live 会话不重跑 setup，故不注入），文本引导模型「如需用户补充信息或做出决策，优先使用 `ask_user_question` 工具；该工具不可用时，直接在回复中提问并等待用户下一条消息」——原 `BASIC_TOOLS` persona 引导句已迁入此段，角色白名单收窄掉 ask_user_question 后仍成立。

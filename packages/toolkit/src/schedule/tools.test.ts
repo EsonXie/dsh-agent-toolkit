@@ -107,13 +107,18 @@ describe('setupCronTools 门控与互斥探测', () => {
   /** fake ctx + fake agent（agent.ctx.tools 与 ctx.tools 共用注册表，便于断言）。
    *  register 按宿主语义（tools/src/index.ts:726-728）对同名同 scope 抛错，
    *  ctx.effect 收集 toolkit 级 fiber disposer（供 HMR 重挂测试手动卸载）。 */
-  function fakeWorld(over: { hasScheduleCreate?: boolean } = {}) {
+  function fakeWorld(over: { hasScheduleCreate?: boolean; scopeAwareScheduleCreate?: boolean } = {}) {
     const listeners: ((payload: { agent: FakeAgent }) => void)[] = []
     const registered: string[] = []
     const registeredSet = new Set<string>()
     const warns: string[] = []
+    let scopedAgent: FakeAgent | undefined
     const toolsRegistry = {
-      get: (name: string) => (name === 'schedule_create' && over.hasScheduleCreate === true ? { name } : undefined),
+      get: (name: string, scope?: unknown) => {
+        if (name !== 'schedule_create' || over.hasScheduleCreate !== true) return undefined
+        if (over.scopeAwareScheduleCreate === true) return scope === scopedAgent ? { name } : undefined
+        return { name }
+      },
       register: (tool: { name: string }) => {
         if (registeredSet.has(tool.name)) throw new Error(`tool "${tool.name}" is already registered in this scope`)
         registeredSet.add(tool.name)
@@ -145,7 +150,7 @@ describe('setupCronTools 门控与互斥探测', () => {
     } as unknown as Context
     const makeAgent = (origin: string | undefined, sessionId: string): FakeAgent => {
       const effects: Array<() => void> = []
-      return {
+      const agent: FakeAgent = {
         session: { id: sessionId, header: { origin } },
         // 真实 cordis 的 ctx.effect 同步执行 body 并返回 disposer；fake 同步镜像。
         ctx: {
@@ -154,6 +159,8 @@ describe('setupCronTools 门控与互斥探测', () => {
         },
         effects,
       }
+      scopedAgent = agent
+      return agent
     }
     return {
       ctx, listeners, registered, warns, makeAgent, fiberDisposers,
@@ -218,4 +225,12 @@ describe('setupCronTools 门控与互斥探测', () => {
     agent.effects[0]()
     expect(world.registered).toEqual([])
   })
+  test('插件 scopeOf 读不到宿主 tag：仍按 Agent 身份探测宿主 schedule_create 并 warn', () => {
+    const world = fakeWorld({ hasScheduleCreate: true, scopeAwareScheduleCreate: true })
+    const agent = world.makeAgent(undefined, 'sess-main')
+    world.setLiveAgents([agent])
+    setupCronTools(world.ctx, createCronTools(fakeService()), new Set())
+    expect(world.warns.some((m) => m.includes('schedule_create'))).toBe(true)
+  })
+
 })

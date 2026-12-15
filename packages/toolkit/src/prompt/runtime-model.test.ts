@@ -1,9 +1,10 @@
 import { describe, expect, test } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt, { type AssembleContext, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
+import { type AssembleContext, type PromptAssembly } from '@deepseek-ai/dsh-system-prompt'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
 import type { Scope, ScopeKey } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { mountToolkitTestHost } from '../test-support/host-composition.ts'
 import { setupPrompt, type LayerView } from './index.ts'
 import { BASE_TEXT } from './defaults.ts'
 
@@ -27,7 +28,7 @@ function fakeSource(layers: typeof CONFIG.layers): LayerView {
 /** 挂 SystemPrompt + 宿主变量（照 agent-loop）+ prompt-stack。 */
 async function boot(): Promise<Context> {
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt, { personaPrefix: '' })
+  await mountToolkitTestHost(ctx)
   ctx.systemPrompt.variable('model', context => context.agent?.options?.model)
   ctx.systemPrompt.variable('provider', context => context.agent?.options?.provider)
   setupPrompt(ctx, { source: fakeSource(CONFIG.layers), rules: CONFIG.rules })
@@ -55,7 +56,7 @@ interface MutableSelection { current: { provider: string; model: string } | unde
  * variables.provider/model 覆盖为当前运行时选择。
  */
 function installLegacyRuntimeSelection(scope: Scope, selection: MutableSelection): void {
-  scope.ctx.on('system-prompt/assemble', async (_assembly: PromptAssembly, _context: AssembleContext, next: () => Promise<PromptAssembly>) => {
+  scope.ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const assembled = await next()
     const selected = selection.current
     if (selected === undefined) return assembled

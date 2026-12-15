@@ -6,15 +6,17 @@ import { pathToFileURL } from 'node:url'
 import { expect, test, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
 import AgentPresets from '@deepseek-ai/dsh-agent-preset-registry'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createScope, scopeOf } from '@deepseek-ai/dsh-scope'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime, { type ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { mountToolkitTestHost } from '../test-support/host-composition.ts'
+import { listVisibleToolNames } from '../shared/tool-surface.ts'
 import type { AgentRecord } from '../agents/store.ts'
-import { applyRoleComposition, delegatedRoleId, roleIdFromLabel } from './role-composition.ts'
+import type { AgentRegistry } from '../agents/registry.ts'
+import { applyRoleComposition, delegatedRoleId, roleIdFromLabel, setupRoleComposition } from './role-composition.ts'
 
 function fakeTool(name: string): ToolDefinition {
   return {
@@ -37,27 +39,9 @@ function fakeAgent(ctx: Context, label: string | undefined): Agent {
   } as unknown as Agent
 }
 
-/** 0.2.2 的 systemPrompt 组装要求存在已选执行器；0.2.1 无 setExecutor 时零操作。 */
-interface ExecutorCapableTools {
-  setExecutor?: (executor: {
-    describe: () => { schemas: never[] }
-    execute: () => never
-  }) => unknown
-}
-
-function installTestExecutor(ctx: Context): void {
-  const tools = ctx.tools as unknown as ExecutorCapableTools
-  tools.setExecutor?.({
-    describe: () => ({ schemas: [] }),
-    execute: () => { throw new Error('test executor must not execute tools') },
-  })
-}
-
 async function setup(label: string | undefined, allowedTools: string[]) {
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-  await ctx.plugin(ToolRuntime)
-  installTestExecutor(ctx)
+  await mountToolkitTestHost(ctx)
   let parent!: ReturnType<typeof createScope>
   await ctx.plugin(Object.assign((inner: Context) => {
     parent = createScope(inner, { agent: 'parent' })
@@ -93,7 +77,7 @@ test('applyRoleComposition：子 scope 注入 persona 并把继承面收窄到�
     buildPersona: () => 'GENERAL PERSONA',
     warn,
   })
-  expect(ctx.tools.schemas(scope).map(t => t.name)).toEqual(['read'])
+  expect(listVisibleToolNames(ctx, scope)).toEqual(['read'])
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('ghost'))
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('run_code'))
   const assembly = await ctx.systemPrompt.assemble({ scope })
@@ -110,7 +94,7 @@ test('applyRoleComposition：role.tools 未配置时不收窄工具面', async (
     buildPersona: () => 'WORKER',
     warn: () => {},
   })
-  expect(ctx.tools.schemas(scope).map(t => t.name).sort()).toEqual(['read', 'write'])
+  expect(listVisibleToolNames(ctx, scope).sort()).toEqual(['read', 'write'])
   await child.dispose()
   await parent.dispose()
   await ctx.fiber.dispose()
@@ -124,7 +108,7 @@ test('applyRoleComposition：白名单求交为空时拒绝所有继承工具（
     buildPersona: () => 'GENERAL',
     warn,
   })
-  expect(ctx.tools.schemas(scope)).toEqual([])
+  expect(listVisibleToolNames(ctx, scope)).toEqual([])
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('ghost'))
   await child.dispose()
   await parent.dispose()
@@ -139,7 +123,7 @@ test('applyRoleComposition：非本工具创建的 Agent / 已删除角色不施
     buildPersona: () => 'GHOST',
     warn,
   })
-  expect(ctx.tools.schemas(scope).map(t => t.name)).toEqual(['read'])
+  expect(listVisibleToolNames(ctx, scope)).toEqual(['read'])
   expect((await ctx.systemPrompt.assemble({ scope })).sections
     .find(s => s.name === 'deployment:persona-prefix')?.text).not.toBe('GHOST')
 
@@ -175,13 +159,7 @@ export function apply(ctx, config) {
   ctx.baseUrl = pathToFileURL(tempDir).href + '/'
   try {
     await ctx.plugin(Loader)
-    await ctx.plugin(SessionProjectionRegistry)
-    // 0.2.2 AgentRegistry 依赖 sessionProjections，AgentPresets 又依赖 agents；
-    // 两版均有的默认导出按序挂载，0.2.1 对多出的 agents 服务无反向影响。
-    await ctx.plugin(AgentRegistry)
-    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-    await ctx.plugin(ToolRuntime)
-    installTestExecutor(ctx)
+    await mountToolkitTestHost(ctx)
     await ctx.plugin(AgentPresets, { default: 'base' })
     await ctx.agentPresets.register({
       id: 'base',
@@ -202,14 +180,97 @@ export function apply(ctx, config) {
       child = createScope(inner, { agent: 'child' })
     }, { inject: ['tools', 'systemPrompt'] }))
     expect(ctx.agentPresets.composeFrom(child.ctx, parent.ctx)).toBe('base')
-    expect(ctx.tools.schemas(scopeOf(child.ctx)!).map(t => t.name).sort()).toEqual(['read', 'team_delegate', 'write'])
+    expect(listVisibleToolNames(ctx, scopeOf(child.ctx)!).sort()).toEqual(['read', 'team_delegate', 'write'])
 
     applyRoleComposition(fakeAgent(child.ctx, 'role:general: 执行'), {
       getRole: () => ({ id: 'general', name: 'General', tools: { allow: ['read'] } } as AgentRecord),
       buildPersona: () => 'GENERAL',
       warn: () => {},
     })
-    expect(ctx.tools.schemas(scopeOf(child.ctx)!).map(t => t.name)).toEqual(['read'])
+    expect(listVisibleToolNames(ctx, scopeOf(child.ctx)!)).toEqual(['read'])
+  } finally {
+    await ctx.fiber.dispose()
+    await rm(tempDir, { recursive: true, force: true })
+  }
+})
+
+/** 真实 Agent 生命周期守护：agent/created 时子 Agent 已继承父 preset，角色白名单保留 preset 工具。 */
+test('真实 Agent 组合：agent/created 角色白名单保留父 preset 继承的可见工具', async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), 'dsh-role-agent-'))
+  await mkdir(join(tempDir, 'plugins'))
+  await writeFile(join(tempDir, 'plugins', 'contribute.mjs'), `
+export const name = 'contribute'
+export const inject = ['tools']
+export function apply(ctx, config) {
+  for (const tool of config.tools) {
+    ctx.effect(() => ctx.tools.register({
+      name: tool,
+      description: 'fixture ' + tool,
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      output: { schema: { type: 'string' }, render: () => [{ type: 'text', text: 'ok' }] },
+      execute: () => Promise.resolve(tool),
+    }))
+  }
+}
+`, 'utf8')
+
+  const ctx = new Context()
+  ctx.baseUrl = pathToFileURL(tempDir).href + '/'
+  try {
+    await ctx.plugin(Loader)
+    await mountToolkitTestHost(ctx)
+    await ctx.plugin(AgentPresets, { default: 'base' })
+    await ctx.agentPresets.register({
+      id: 'base',
+      plugins: [{
+        name: pathToFileURL(join(tempDir, 'plugins', 'contribute.mjs')).href,
+        config: { tools: ['read', 'write', 'team_delegate'] },
+      }],
+    })
+    await mountAgentLoopTestHarness(ctx)
+
+    const roles = new Map<string, AgentRecord>([
+      ['general', { id: 'general', name: 'General', tools: { allow: ['read'] } }],
+      ['blocked', { id: 'blocked', name: 'Blocked', tools: { allow: ['ghost'] } }],
+    ])
+    setupRoleComposition(ctx, { get: (id: string) => roles.get(id) } as unknown as AgentRegistry, () => 'GENERAL')
+
+    const parentHandle = await ctx.agents.create({
+      sessionId: SessionId('role-agent-parent'),
+      setup: async (agentCtx) => { await ctx.agentPresets.mount(agentCtx, 'base') },
+    })
+    const parent = parentHandle.agent
+    expect(listVisibleToolNames(ctx, scopeOf(parent.ctx)!).sort()).toEqual(['read', 'team_delegate', 'write'])
+
+    const childHandle = await ctx.agents.create({
+      sessionId: SessionId('role-agent-child'),
+      setup: async (childCtx, child) => {
+        child.session.append('subagent/descriptor', {
+          version: 3,
+          mode: 'continuable',
+          provider: 'spawn',
+          label: 'role:general: test',
+        })
+        const presets = childCtx.get('agentPresets')
+        expect(presets?.composeFrom(childCtx, parent.ctx)).toBe('base')
+      },
+    })
+    expect(listVisibleToolNames(ctx, scopeOf(childHandle.agent.ctx)!).sort()).toEqual(['read'])
+
+    const blockedHandle = await ctx.agents.create({
+      sessionId: SessionId('role-agent-blocked'),
+      setup: async (childCtx, child) => {
+        child.session.append('subagent/descriptor', {
+          version: 3,
+          mode: 'continuable',
+          provider: 'spawn',
+          label: 'role:blocked: test',
+        })
+        const presets = childCtx.get('agentPresets')
+        expect(presets?.composeFrom(childCtx, parent.ctx)).toBe('base')
+      },
+    })
+    expect(listVisibleToolNames(ctx, scopeOf(blockedHandle.agent.ctx)!)).toEqual([])
   } finally {
     await ctx.fiber.dispose()
     await rm(tempDir, { recursive: true, force: true })

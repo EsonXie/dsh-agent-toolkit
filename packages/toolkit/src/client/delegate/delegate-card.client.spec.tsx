@@ -34,6 +34,8 @@ const settledBlock = {
 // 用可展开对象透传：0.2.1 旧 Props 无此座，JSX 字面量会触发 excess-property 报错，展开则不会。
 const hostCompatProps = {
   useContextMenu: (() => undefined) as never,
+  useDocumentPortal: (() => undefined) as never,
+  useDocumentViewport: (() => undefined) as never,
 }
 
 function renderCard(phase: 'start' | 'result', block: StartedToolCall | ToolResultNode, openChild: (address: SubagentAddress) => void = () => {}) {

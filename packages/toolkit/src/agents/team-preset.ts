@@ -1,12 +1,39 @@
 /**
  * Agent 团队 preset 自动生成：readDocument 读取宿主 registry 的源 preset composition，
- * 文本级禁用 subagent 工具族 4 个行，经 entryListSchema 解析回 entry list 后
+ * 文本级禁用 subagent 工具族 4 个行，经 Entry YAML 兼容解析回 entry list 后
  * agentPresets.register 声明式注册（dsh 0.1.7 删除文件根扫描协议，preset 全走 registry 注册）。
+ * 兼容两种宿主 include 导出：旧宿主 `entryListSchema`（优先）与 0.3.0 `parseEntryYaml`。
  * 设计：docs/superpowers/specs/archive/2026-09-02-agent-team-preset-design.md
  */
 import yaml from 'js-yaml'
 import type { Context } from '@deepseek-ai/cordis'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import * as includeModule from '@deepseek-ai/cordis-plugin-include'
+
+/**
+ * 宿主 include 的两套 Entry YAML 能力（均为可选，避免对任一版本类型的硬依赖）：
+ * - 旧宿主导出 `entryListSchema`（js-yaml Schema，`!!js` → JsExpr）；
+ * - 0.3.0 起改为 `parseEntryYaml(content)`（yaml 库，`!!js` → JsExpr）。
+ * 命名空间导入保证缺席的导出不会在模块链接期失败。
+ */
+export interface EntryYamlCompat {
+  readonly entryListSchema?: yaml.Schema
+  readonly parseEntryYaml?: (content: string) => unknown
+}
+
+/**
+ * 以宿主实际提供的 Entry YAML 能力解析文本：旧 `entryListSchema` 优先（旧宿主行为不变），
+ * 仅当它缺席时才走 `parseEntryYaml`（0.3.0）。两者都缺席说明宿主方言未知，
+ * 抛出明确错误交由调用方 fail-soft warn + 跳过。
+ */
+export function parseAgentTeamYaml(source: string, include: EntryYamlCompat = includeModule): unknown {
+  if (include.entryListSchema !== undefined) {
+    return yaml.load(source, { schema: include.entryListSchema })
+  }
+  if (include.parseEntryYaml !== undefined) {
+    return include.parseEntryYaml(source)
+  }
+  throw new Error('@deepseek-ai/cordis-plugin-include 未提供 entryListSchema 或 parseEntryYaml')
+}
 
 /** 本功能的可调配置（Config schema 在 ../index.ts）。 */
 export interface AgentTeamPresetConfig {
@@ -31,12 +58,18 @@ export const TEAM_PRESET_DISABLED_ROWS = [
 ] as const
 
 /**
+ * 允许缺席的目标行：新版宿主把 list-agents 工具拆到独立包/改名后该行可能不再出现，
+ * 缺席不视为异常（其余三个必需锚点缺席仍 warn）。存在时照常插入 `disabled: true`。
+ */
+export const TEAM_PRESET_OPTIONAL_ROWS: readonly string[] = ['tool-subagent-list-agents']
+
+/**
  * 文本级锚点改写：对 4 个目标行各插入一行 `disabled: true`（缩进 = 锚点缩进 + 2 空格）。
  * 锚点是整行精确匹配 `- id: <行id>`（忽略首尾空白），防 tool-subagent 误中
  * tool-subagent-fork / tool-subagent-control 前缀；锚点所属块内（锚点行之后、
  * 首个缩进 <= 锚点缩进的非空行之前）已有 `disabled:` 键则跳过——既幂等，也避免
- * 与宿主已有的 `disabled: !!js ...` 撞出 YAML 重复键。锚点缺失 warn 并跳过该锚点，
- * 其余照常。除插入行外文本逐字节不变。
+ * 与宿主已有的 `disabled: !!js ...` 撞出 YAML 重复键。必需锚点缺失 warn 并跳过该锚点，
+ * `TEAM_PRESET_OPTIONAL_ROWS` 中的行缺席静默跳过，其余照常。除插入行外文本逐字节不变。
  */
 export function disableSubagentRows(source: string, warn: (msg: string) => void): string {
   const lines = source.split('\n')
@@ -44,7 +77,9 @@ export function disableSubagentRows(source: string, warn: (msg: string) => void)
     const anchor = `- id: ${row}`
     const index = lines.findIndex((line) => line.trim() === anchor)
     if (index === -1) {
-      warn(`dsh-agent-toolkit: agent-team preset 锚点行 "${anchor}" 在源 composition 中缺失，已跳过`)
+      if (!TEAM_PRESET_OPTIONAL_ROWS.includes(row)) {
+        warn(`dsh-agent-toolkit: agent-team preset 锚点行 "${anchor}" 在源 composition 中缺失，已跳过`)
+      }
       continue
     }
     const indent = lines[index].length - lines[index].trimStart().length
@@ -84,7 +119,7 @@ interface AgentPresetsLike {
 
 /**
  * 启动时派生并声明式注册 agent-team preset：readDocument 读源 composition →
- * disableSubagentRows 文本改写 → entryListSchema 解析 → agentPresets.register。
+ * disableSubagentRows 文本改写 → Entry YAML 兼容解析 → agentPresets.register。
  * 读取/解析失败 warn 降级跳过；register 失败经宿主 effect 记 error 并丢弃本次注册，
  * 插件不中断。不设为默认 preset；卸载/HMR 重组时 ctx.effect 自动注销注册，无文件残留。
  */
@@ -107,7 +142,7 @@ export async function setupAgentTeamPreset(ctx: Context, config: AgentTeamPreset
   }
   let plugins: unknown
   try {
-    plugins = yaml.load(disableSubagentRows(source, warn), { schema: entryListSchema })
+    plugins = parseAgentTeamYaml(disableSubagentRows(source, warn))
   } catch (error) {
     warn(`dsh-agent-toolkit: 解析派生 composition 失败，跳过 agent-team 生成：${error instanceof Error ? error.message : String(error)}`)
     return

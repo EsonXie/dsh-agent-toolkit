@@ -3,14 +3,13 @@
  *  harness 镜像宿主 session-title/tests/provider.spec.ts 的最小真实服务集。 */
 import { describe, expect, onTestFinished, test, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session'
-import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionTitleService, {
   SessionTitleProviderId,
   type SessionTitleProviderRequest,
 } from '@deepseek-ai/dsh-session-title'
+import { createToolkitTestSession, mountToolkitTestHost } from '../test-support/host-composition.ts'
 import { createSessionTitleRecovery } from './session-title-recovery.ts'
 
 describe('SessionTitleRecovery 真实 SessionTitleService 组合守护', () => {
@@ -21,11 +20,7 @@ describe('SessionTitleRecovery 真实 SessionTitleService 组合守护', () => {
       if (!disposed) await ctx.fiber.dispose()
     })
 
-    await ctx.plugin(SessionStore)
-    await ctx.plugin(SessionProjectionRegistry)
-    // 0.2.2-rc.5 起 SessionTitleService.inject 含 agents，须与宿主 provider.spec 一样先装 AgentRegistry；
-    // 0.2.1 的 inject 不含它，多装一个无副作用。
-    await ctx.plugin(AgentRegistry)
+    await mountToolkitTestHost(ctx)
     await ctx.plugin(SessionTitleService, {
       fallbackMaxWords: 5,
       fallbackMaxBytes: 40,
@@ -58,7 +53,8 @@ describe('SessionTitleRecovery 真实 SessionTitleService 组合守护', () => {
     ctx.effect(() => () => recovery.dispose())
     ctx.on('session/event', (session, event) => recovery.handleSessionEvent(session, event))
 
-    const session = ctx.sessions.create(SessionId('title-recovery-composition'))
+    const session = await createToolkitTestSession(ctx, SessionId('title-recovery-composition'))
+    session.append('turn/start', { turn: 1 })
     const first = session.append('user/message', createUserMessage({
       content: [{ type: 'text', text: '请分析飞书标题恢复问题' }],
       source: { kind: 'user' },

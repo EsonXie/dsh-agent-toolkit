@@ -44,7 +44,7 @@ export function createAgentsPort(
         sessionId: SessionId(input.sessionId),
         meta: { cwd: input.cwd },
         ...(input.agentOptions !== undefined ? { agentOptions: input.agentOptions } : {}),
-        setup: (agentCtx) => setupAgentScope(agentCtx, input.hooks, joiner),
+        setup: (agentCtx, agent) => setupAgentScope(agentCtx, input.hooks, joiner, agent),
       })
       return adaptAgent(handle)
     },
@@ -53,7 +53,7 @@ export function createAgentsPort(
       const handle: AgentHandle = await ctx.agents.resume({
         resumeSessionId: SessionId(input.sessionId),
         ...(input.agentOptions !== undefined ? { agentOptions: input.agentOptions } : {}),
-        setup: (agentCtx) => setupAgentScope(agentCtx, input.hooks, joiner),
+        setup: (agentCtx, agent) => setupAgentScope(agentCtx, input.hooks, joiner, agent),
       })
       return adaptAgent(handle)
     },

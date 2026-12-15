@@ -4,11 +4,11 @@
  *  bot 会话（agent-team 面），求交消除两条路径的有效性不对称，并保证宿主工具缺席时
  *  restrict 不会因未知工具名抛错（cron 执行会话 deny ask_user_question 的安全前提）。 */
 import type { Context } from '@deepseek-ai/cordis'
-// type-only 激活 dsh-system-prompt / dsh-tools 对 cordis Context 的声明合并（agentCtx.systemPrompt / agentCtx.tools）。
+// type-only 激活 dsh-system-prompt 对 cordis Context 的声明合并（agentCtx.systemPrompt）。
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import type {} from '@deepseek-ai/dsh-tools'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
+import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
+import { agentScopeOf, listVisibleToolNames } from '../shared/tool-surface.ts'
 import type { AgentHooks } from './ports.ts'
 import type { ScopeJoiner } from './scope-joiner.ts'
 
@@ -26,8 +26,9 @@ export async function setupAgentScope(
   agentCtx: Context,
   hooks: AgentHooks,
   joiner: ScopeJoiner,
+  agent?: ScopeKey,
 ): Promise<void> {
-  await joiner.join(agentCtx)
+  await joiner.join(agentCtx, agent)
   if (hooks.persona !== undefined) {
     agentCtx.systemPrompt.section({ name: TOOLKIT_PERSONA_SECTION, order: 10, text: hooks.persona })
   }
@@ -37,11 +38,11 @@ export async function setupAgentScope(
     }
   }
   if (hooks.tools !== undefined || hooks.denyTools !== undefined) {
-    // 求交：join 后的 scoped schemas = global + 祖先层（preset standing 或 BASIC_TOOLS
+    // 求交：join 后的 scoped 可见面 = global + 祖先层（preset standing 或 BASIC_TOOLS
     // fallback standing），正是 restrict 的合法命名空间；未知名 warn-drop 而非抛错，
     // 使同一角色白名单在委派（父 preset 面）与 bot（agent-team 面）两条路径都安全。
-    const visible = new Set(agentCtx.tools.schemas(scopeOf(agentCtx)).map((s) => s.name)
-      .filter((n) => n !== RUN_CODE_NAME))
+    const visible = new Set(listVisibleToolNames(agentCtx, agentScopeOf(agentCtx, agent))
+      .filter((name) => name !== RUN_CODE_NAME))
     let allow: readonly string[] | undefined
     if (hooks.tools !== undefined) {
       allow = hooks.tools.filter((n) => visible.has(n))

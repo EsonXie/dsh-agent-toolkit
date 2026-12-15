@@ -22,6 +22,7 @@ import type {} from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type { AgentRegistry } from '../agents/registry.ts'
 import { registerOptionalRoutes } from '../shared/webserver.ts'
+import { listVisibleToolNames } from '../shared/tool-surface.ts'
 import { createAgentsPort } from '../channels/agents-port.ts'
 import type { BotChannel, ChannelTunables } from '../channels/channel.ts'
 import { createFeishuDebugLogger, DEFAULT_DEBUG_LOG_DIR } from '../channels/feishu/debug-log.ts'
@@ -312,7 +313,7 @@ export function setupBots(ctx: Context, config: BotsModuleConfig, deps: BotsDeps
         bots: deps.bots,
         runtime,
         registerApp: registerAppService,
-        listTools: () => ctx.tools.schemas().map((s) => s.name),
+        listTools: () => listVisibleToolNames(ctx),
         listProviders: () => ctx.llm.listProviders().map(({ id, name }) => ({ id, name })),
         listModels: (provider) => ctx.llm.listModels(provider).then((models) => models.map(({ id, name }) => ({ id, name }))),
         storeSecret,

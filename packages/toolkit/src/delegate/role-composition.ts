@@ -3,8 +3,8 @@
  *  改由 agent/created（首条 prompt 入队前、串行 await）在子 scope 做 scope-local 叠加。 */
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
+import { agentScopeOf, listVisibleToolNames } from '../shared/tool-surface.ts'
 import type { AgentRecord } from '../agents/store.ts'
 import type { AgentRegistry } from '../agents/registry.ts'
 
@@ -58,7 +58,7 @@ export function applyRoleComposition(agent: Agent, deps: RoleCompositionDeps): v
     text: deps.buildPersona(role),
   }), 'dsh-agent-toolkit: role persona')
   if (role.tools === undefined) return
-  const visible = new Set(roleCtx.tools.schemas(scopeOf(roleCtx)).map((schema) => schema.name))
+  const visible = new Set(listVisibleToolNames(roleCtx, agentScopeOf(roleCtx, agent)))
   const effective = role.tools.allow.filter((name) => visible.has(name) && name !== RUN_CODE_NAME)
   const dropped = role.tools.allow.filter((name) => !visible.has(name) || name === RUN_CODE_NAME)
   if (dropped.length > 0) {

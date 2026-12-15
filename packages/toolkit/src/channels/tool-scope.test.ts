@@ -86,4 +86,13 @@ describe('createToolsScope', () => {
     expect(loaded).toHaveLength(BASIC_TOOLS.length * 2)
     await toolsScope.dispose()
   })
+  test('插件 scopeOf 读不到宿主 tag：回退 Agent 身份 join standing scope', async () => {
+    const bare = new Context()
+    const toolsScope = createToolsScope(bare, fakeLoader().loadTool)
+    const agentKey: ScopeKey = { fake: 'host-agent' }
+    const standing = await toolsScope.join(bare, agentKey)
+    expect(scopeParentOf(agentKey)).toBe(standing)
+    await toolsScope.dispose()
+  })
+
 })

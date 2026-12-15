@@ -11,6 +11,8 @@
  *    sessionProjectionCache.cachedSnapshot(header) ?? cachedPredecessorTitle(header)
  *    读持久化 title 投影（零 I/O 列表读，不 resume 会话；seeded/unseeded 一视同仁，
  *    宿主签名为 cachedSnapshot(meta, keys?)——只传 header 单参，误传第二参会抛错）。
+ *    旧 cache 方法不可用时（0.3.0 删除）改读 sessionProjections.getProjectionsFromCache
+ *    的当前格式 title，缺席再以 acceptLowerFormatVersion 读前代格式兜底。
  *  - 展示标题统一 displayTitleOf 三级回退：title（非空）→ cwd 末段 → session id
  *    （web client/sessions/service.ts 同款；cwd 末段规则同 dsh-workspace-path workspaceTitleOf）。
  */
@@ -37,9 +39,15 @@ export interface CatalogSessionTitle {
   get(session: CatalogLiveSession): { title: string } | undefined
 }
 
-/** 宿主 sessionProjections 服务窄化：web live 列表行同款投影读（0.2.1/0.2.2 共有 snapshot）。 */
+/** 宿主 sessionProjections 服务窄化：web live 列表行同款投影读（0.2.1/0.2.2 共有 snapshot；
+ * 0.3.0 新增冷会话投影缓存读 getProjectionsFromCache）。 */
 export interface CatalogSessionProjections {
   snapshot(session: CatalogLiveSession, keys?: readonly string[]): { values: Record<string, unknown> }
+  getProjectionsFromCache?(
+    header: CatalogSessionHeader,
+    keys?: readonly string[],
+    options?: { acceptLowerFormatVersion?: boolean },
+  ): { values: Record<string, unknown> } | undefined
 }
 
 /** 宿主 SessionHeader 窄化（投影缓存读的身份见证 + cwd 回退来源）。 */
@@ -81,13 +89,23 @@ function displayTitleOf(title: unknown, cwd: string | undefined, id: SessionId):
   return String(id)
 }
 
-/** 冷会话持久化投影读：web projectionsFor 同款韧性——读失败时该行降级回退，不拖垮整个列表。 */
+/** 冷会话持久化投影读：web projectionsFor 同款韧性——读失败时该行降级回退，不拖垮整个列表。
+ * 旧 cache 方法优先；仅其不可用时启用 0.3.0 的 getProjectionsFromCache（当前格式优先，前代格式兜底）。 */
 function coldTitle(
-  cache: CatalogSessionProjectionCache,
+  cache: CatalogSessionProjectionCache | undefined,
+  projections: CatalogSessionProjections | undefined,
   header: CatalogSessionHeader,
 ): unknown {
   try {
-    const block = cache.cachedSnapshot(header) ?? cache.cachedPredecessorTitle(header)
+    if (cache !== undefined && typeof cache.cachedSnapshot === 'function') {
+      const block = cache.cachedSnapshot(header)
+        ?? (typeof cache.cachedPredecessorTitle === 'function' ? cache.cachedPredecessorTitle(header) : undefined)
+      return block?.values.title
+    }
+    const read = projections?.getProjectionsFromCache
+    if (projections === undefined || typeof read !== 'function') return undefined
+    const block = read.call(projections, header, ['title'])
+      ?? read.call(projections, header, ['title'], { acceptLowerFormatVersion: true })
     return block?.values.title
   } catch {
     return undefined
@@ -122,8 +140,8 @@ export function createSessionCatalog(resolve: () => CatalogServices): SessionCat
           return { sessionId: String(id), title: displayTitleOf(title, live.header?.cwd, id) }
         }
         const header = headers.get(String(id))
-        const title = header !== undefined && sessionProjectionCache !== undefined
-          ? coldTitle(sessionProjectionCache, header)
+        const title = header !== undefined
+          ? coldTitle(sessionProjectionCache, sessionProjections, header)
           : undefined
         return { sessionId: String(id), title: displayTitleOf(title, header?.cwd, id) }
       })

@@ -1,8 +1,24 @@
 import { describe, expect, test, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { entryListSchema } from '@deepseek-ai/cordis-plugin-include'
+import * as includeModule from '@deepseek-ai/cordis-plugin-include'
 import yaml from 'js-yaml'
-import { disableSubagentRows, TEAM_PRESET_DISABLED_ROWS, setupAgentTeamPreset, type AgentTeamPresetConfig } from './team-preset.ts'
+import {
+  disableSubagentRows,
+  parseAgentTeamYaml,
+  TEAM_PRESET_DISABLED_ROWS,
+  TEAM_PRESET_OPTIONAL_ROWS,
+  setupAgentTeamPreset,
+  type AgentTeamPresetConfig,
+} from './team-preset.ts'
+
+/** 0.3.0 `parseEntryYaml` 的最小行为替身：YAML 1.2 core + `!!js` → `{ __jsExpr }`。 */
+const jsExprSchema = yaml.DEFAULT_SCHEMA.extend(
+  new yaml.Type('tag:yaml.org,2002:js', {
+    kind: 'scalar',
+    resolve: (data) => typeof data === 'string',
+    construct: (data) => ({ __jsExpr: data }),
+  }),
+)
 
 // 镜像宿主 shipped standard 的 delegation 块（缩进 4 空格的列表行）。
 const SOURCE = [
@@ -81,16 +97,38 @@ describe('disableSubagentRows', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
-  test('锚点缺失：warn + 跳过该锚点，其余锚点照常插入', () => {
+  test('必需锚点缺失：warn + 跳过该锚点，其余锚点照常插入', () => {
     const source = SOURCE.replace(
-      "    - id: tool-subagent-list-agents\n      name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'\n\n",
+      "    - id: tool-subagent-fork\n      name: '@deepseek-ai/dsh-tool-subagent'\n      config:\n        provider: fork\n        toolName: subagent_fork\n\n",
       '',
     )
     const warn = vi.fn()
     const result = disableSubagentRows(source, warn)
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('- id: tool-subagent-list-agents'))
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('- id: tool-subagent-fork'))
     expect(result.match(/disabled: true/g)).toHaveLength(3)
     expect(result).toContain('    - id: tool-subagent\n      disabled: true\n')
+  })
+
+  test('tool-subagent-list-agents 缺席不 warn（允许缺席），其余必需锚点缺席仍 warn', () => {
+    expect(TEAM_PRESET_OPTIONAL_ROWS).toContain('tool-subagent-list-agents')
+    const withoutOptional = SOURCE.replace(
+      "    - id: tool-subagent-list-agents\n      name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'\n\n",
+      '',
+    )
+    const optionalWarn = vi.fn()
+    const optionalResult = disableSubagentRows(withoutOptional, optionalWarn)
+    expect(optionalWarn).not.toHaveBeenCalled()
+    expect(optionalResult.match(/disabled: true/g)).toHaveLength(3)
+    expect(optionalResult).toContain('    - id: tool-subagent-control\n      disabled: true\n')
+
+    const withoutRequired = SOURCE.replace(
+      "    - id: tool-subagent-control\n      name: '@deepseek-ai/dsh-tool-subagent-control'\n\n",
+      '',
+    )
+    const requiredWarn = vi.fn()
+    const requiredResult = disableSubagentRows(withoutRequired, requiredWarn)
+    expect(requiredWarn).toHaveBeenCalledWith(expect.stringContaining('- id: tool-subagent-control'))
+    expect(requiredResult.match(/disabled: true/g)).toHaveLength(3)
   })
 
   test('块内已有 disabled 键（含 !!js 形式）则跳过该行，不产生 YAML 重复键', () => {
@@ -141,6 +179,49 @@ describe('agent-team 工具面守护（2026-09-16：bot 会话含 ask_user_quest
     expect(askUserBlock).not.toContain('disabled')
     // 收窄只针对 subagent 族。
     expect(result).toContain("    - id: tool-subagent\n      disabled: true")
+  })
+})
+
+describe('parseAgentTeamYaml（Entry YAML 双能力）', () => {
+  const SOURCE_WITH_JS = `${SOURCE}    - id: tool-workflow-guard\n      name: '@deepseek-ai/dsh-tool-workflow'\n      disabled: !!js process.platform === 'win32'\n`
+
+  test('旧 schema 与 parseEntryYaml 同时可见时只走旧 schema', () => {
+    const parseEntryYaml = vi.fn(() => {
+      throw new Error('存在 entryListSchema 时不应调用 parseEntryYaml')
+    })
+    const parsed = parseAgentTeamYaml(SOURCE_WITH_JS, {
+      entryListSchema: jsExprSchema,
+      parseEntryYaml,
+    })
+    expect(parseEntryYaml).not.toHaveBeenCalled()
+    expect(parsed).toEqual(yaml.load(SOURCE_WITH_JS, { schema: jsExprSchema }))
+  })
+
+  test('entryListSchema 缺席时 parseEntryYaml 解析 !!js 并注册', () => {
+    const derived = disableSubagentRows(SOURCE_WITH_JS, vi.fn())
+    const parseEntryYaml = vi.fn((content: string) => yaml.load(content, { schema: jsExprSchema }))
+    const plugins = parseAgentTeamYaml(derived, { parseEntryYaml })
+    expect(parseEntryYaml).toHaveBeenCalledTimes(1)
+    expect(parseEntryYaml).toHaveBeenCalledWith(derived)
+    // 解析结果是可直接交给 agentPresets.register 的 entry list：四个目标行均禁用，
+    // !!js 保持为 Loader 表达式节点（0.3.0 宿主上 setup 集成用例走同一路径注册）。
+    expect(Array.isArray(plugins)).toBe(true)
+    const rows: Array<{ id?: string; disabled?: unknown }> = []
+    const collect = (value: unknown): void => {
+      if (!Array.isArray(value)) return
+      for (const row of value) {
+        if (typeof row !== 'object' || row === null) continue
+        rows.push(row as { id?: string; disabled?: unknown })
+        collect((row as { config?: unknown }).config)
+      }
+    }
+    collect(plugins)
+    for (const id of TEAM_PRESET_DISABLED_ROWS) {
+      expect(rows.find((row) => row.id === id)?.disabled).toBe(true)
+    }
+    expect(rows.find((row) => row.id === 'tool-workflow-guard')?.disabled).toEqual({
+      __jsExpr: "process.platform === 'win32'",
+    })
   })
 })
 
@@ -221,7 +302,7 @@ describe('setupAgentTeamPreset', () => {
     expect(agentPresets.register).not.toHaveBeenCalled()
   })
 
-  test('正常路径：register 被调，plugins = 派生文本经 js-yaml + entryListSchema 的解析结果（4 个目标行 disabled: true）', async () => {
+  test('正常路径：register 被调，plugins = 派生文本经 Entry YAML 兼容解析的结果（4 个目标行 disabled: true）', async () => {
     const agentPresets = makeAgentPresets()
     const { ctx, warn } = makeCtx(agentPresets)
     await setupAgentTeamPreset(ctx, CONFIG)
@@ -232,15 +313,30 @@ describe('setupAgentTeamPreset', () => {
     expect(definition.id).toBe(CONFIG.id)
     expect(definition.name).toBe(CONFIG.name)
     expect(definition.description).toBe(CONFIG.description)
-    // 注册的 plugins 与 disableSubagentRows 派生文本（EXPECTED）的 schema 解析结果全等。
-    expect(definition.plugins).toEqual(yaml.load(EXPECTED, { schema: entryListSchema }))
+    // 注册的 plugins 与 disableSubagentRows 派生文本（EXPECTED）的 Entry YAML 解析结果全等。
+    expect(definition.plugins).toEqual(parseAgentTeamYaml(EXPECTED))
     const rows = collectRows(definition.plugins)
     expect(TARGETS.every((id) => rows.find((row) => row.id === id)?.disabled === true)).toBe(true)
     // 非目标行不受影响：tool-workflow 保持无 disabled。
     expect(rows.find((row) => row.id === 'tool-workflow')?.disabled).toBeUndefined()
   })
 
-  test('源 content 缺锚点行：warn 指出缺失行，其余目标行照常禁用并注册', async () => {
+  test('源 content 缺必需锚点行：warn 指出缺失行，其余目标行照常禁用并注册', async () => {
+    const source = SOURCE.replace(
+      "    - id: tool-subagent-fork\n      name: '@deepseek-ai/dsh-tool-subagent'\n      config:\n        provider: fork\n        toolName: subagent_fork\n\n",
+      '',
+    )
+    const agentPresets = makeAgentPresets({ readDocument: async () => ({ content: source }) })
+    const { ctx, warn } = makeCtx(agentPresets)
+    await setupAgentTeamPreset(ctx, CONFIG)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('- id: tool-subagent-fork'))
+    expect(agentPresets.register).toHaveBeenCalledTimes(1)
+    const rows = collectRows(agentPresets.register.mock.calls[0][0].plugins)
+    const disabled = TARGETS.filter((id) => rows.find((row) => row.id === id)?.disabled === true)
+    expect(disabled).toEqual(TARGETS.filter((id) => id !== 'tool-subagent-fork'))
+  })
+
+  test('源 content 缺允许缺席的 tool-subagent-list-agents：不 warn，其余目标行照常禁用并注册', async () => {
     const source = SOURCE.replace(
       "    - id: tool-subagent-list-agents\n      name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'\n\n",
       '',
@@ -248,7 +344,7 @@ describe('setupAgentTeamPreset', () => {
     const agentPresets = makeAgentPresets({ readDocument: async () => ({ content: source }) })
     const { ctx, warn } = makeCtx(agentPresets)
     await setupAgentTeamPreset(ctx, CONFIG)
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('- id: tool-subagent-list-agents'))
+    expect(warn).not.toHaveBeenCalled()
     expect(agentPresets.register).toHaveBeenCalledTimes(1)
     const rows = collectRows(agentPresets.register.mock.calls[0][0].plugins)
     const disabled = TARGETS.filter((id) => rows.find((row) => row.id === id)?.disabled === true)

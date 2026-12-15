@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt, { type AssembleContext } from '@deepseek-ai/dsh-system-prompt'
+import { type AssembleContext } from '@deepseek-ai/dsh-system-prompt'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { mountToolkitTestHost } from '../test-support/host-composition.ts'
 import { setupPrompt, type LayerView } from './index.ts'
 import type { LayerConfig } from './types.ts'
 
@@ -23,7 +24,7 @@ function agentContext(model: string): AssembleContext {
 
 async function boot(source: LayerView): Promise<Context> {
   const ctx = new Context()
-  await ctx.plugin(SystemPrompt, { personaPrefix: '' })
+  await mountToolkitTestHost(ctx)
   setupPrompt(ctx, { source, rules: [] })
   return ctx
 }

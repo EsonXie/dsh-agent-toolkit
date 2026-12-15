@@ -1,6 +1,7 @@
 /** 基础工具行的 standing scope：工具挂进祖先 scope 层，agent 加入后 restrict 才能过滤继承面。 */
 import type { Context, Plugin } from '@deepseek-ai/cordis'
-import { bindScopeParent, createScope, scopeOf, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
+import { bindScopeParent, createScope, type Scope, type ScopeKey } from '@deepseek-ai/dsh-scope'
+import { agentScopeOf } from '../shared/tool-surface.ts'
 import { BASIC_TOOLS } from './basic-tools.ts'
 
 /** 工具行模块加载器（测试注入 fake；生产经动态 import 解析宿主 node_modules 中的插件包）。 */
@@ -19,7 +20,7 @@ export interface ToolsScope {
    * 挂载落定（agent factory 会等 setup 完成，工具插件不会晚于首个 turn 就绪）。
    * agent scope 已有父链时抛错（bot 会话的 scope 父链由本方法独占绑定）。
    */
-  join(agentCtx: Context): Promise<ScopeKey>
+  join(agentCtx: Context, agent?: ScopeKey): Promise<ScopeKey>
   /** 释放 standing scope（插件卸载时调用；此后 join 会按需重建）。 */
   dispose(): Promise<void>
 }
@@ -52,8 +53,8 @@ export function createToolsScope(ctx: Context, loadTool: ToolModuleLoader = load
   }
 
   return {
-    async join(agentCtx) {
-      const agentKey = scopeOf(agentCtx)
+    async join(agentCtx, agent) {
+      const agentKey = agentScopeOf(agentCtx, agent)
       if (agentKey === undefined) {
         throw new Error('tools-scope: refusing to join an unscoped agent context; per-agent composition requires a scope key')
       }

@@ -4,8 +4,7 @@
  *  "任意 JSON" 形式；`{ type: 'json' }` 不是受支持的 JSON Schema 子集关键字）。 */
 import { describe, expect, test } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { mountToolkitTestHost } from '../test-support/host-composition.ts'
 import { createCronTools } from './tools.ts'
 import type { CronService } from './service.ts'
 import type { CronRun, CronTask } from './store.ts'
@@ -34,8 +33,7 @@ function fakeService(): CronService {
 describe('cron 工具真实 ToolRuntime 注册守护', () => {
   test('5 个 cron_ 工具注册进真实 ctx.tools：不抛错、可解析、输出 schema 为宿主接受的 annotation-only 形式', async () => {
     const ctx = new Context()
-    await ctx.plugin(SystemPrompt, { personaPrefix: '' })
-    await ctx.plugin(ToolRuntime)
+    await mountToolkitTestHost(ctx)
     const tools = createCronTools(fakeService())
     const disposers = tools.map((tool) => ctx.tools.register(tool))
     for (const name of CRON_NAMES) {

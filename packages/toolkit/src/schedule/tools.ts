@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { scopeOf } from '@deepseek-ai/dsh-scope'
+import { agentScopeOf } from '../shared/tool-surface.ts'
 import type { CronService, CronTaskInput, CronTaskPatch } from './service.ts'
 import type { CronSchedule, CronTarget } from './store.ts'
 
@@ -206,10 +206,8 @@ export function setupCronTools(ctx: Context, tools: ToolDefinition[], cronExclud
     if (agent.session.header.origin === 'subagent') return
     if (cronExcludedSessions.has(String(agent.session.id))) return
     const cleanup = agent.ctx.effect(() => {
-      const scope = scopeOf(agent.ctx)
-      const hostPresent = scope !== undefined
-        ? ctx.tools.get(HOST_SCHEDULE_TOOL, scope) !== undefined
-        : ctx.tools.get(HOST_SCHEDULE_TOOL) !== undefined
+      const scope = agentScopeOf(agent.ctx, agent)
+      const hostPresent = ctx.tools.get(HOST_SCHEDULE_TOOL, scope) !== undefined
       if (hostPresent) {
         ctx.logger.warn(
           'dsh-agent-toolkit: 检测到宿主 @deepseek-ai/dsh-schedule 的 schedule_create 与 cron_* 并存——'
