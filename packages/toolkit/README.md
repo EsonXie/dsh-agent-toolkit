@@ -40,7 +40,7 @@ dsh plugin --profile <profile 名> add dsh-agent-toolkit
 | `modules.feishu` | boolean | `true` | 启用飞书 bots 模块 |
 | `modules.usage` | boolean | `true` | 启用 token 用量模块 |
 | `layers` | array | `[{ name: 'persona', order: 10, text: '' }]` | 语义化提示词分层 `{name, order, text}`（首启种子/重置默认值；层结构固定，UI 仅可编辑 persona 文本；`base`/`model-notes` 保留名不可占用） |
-| `rules` | array | 内置 15 条规则 | 按模型匹配的覆盖/追加规则 |
+| `rules` | array | 内置 16 条规则 | 按模型匹配的覆盖/追加规则 |
 | `timezone` | string | `Asia/Shanghai` | 用量按日/按小时聚合的时区 |
 | `provider` | string | `spawn` | 委派用的 subagent provider 名 |
 | `toolName` | string | `team_delegate` | 委派工具对模型的可见名 |

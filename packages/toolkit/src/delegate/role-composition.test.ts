@@ -28,9 +28,14 @@ function fakeTool(name: string): ToolDefinition {
   }
 }
 
-function fakeAgent(ctx: Context, label: string | undefined): Agent {
+function fakeAgent(
+  ctx: Context,
+  label: string | undefined,
+  options: { provider?: string; model?: string } = {},
+): Agent {
   return {
     ctx,
+    options,
     session: {
       snapshotEvents: () => label === undefined
         ? []
@@ -82,6 +87,43 @@ test('applyRoleComposition：子 scope 注入 persona 并把继承面收窄到�
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('run_code'))
   const assembly = await ctx.systemPrompt.assemble({ scope })
   expect(assembly.sections.find(s => s.name === 'deployment:persona-prefix')?.text).toBe('GENERAL PERSONA')
+  await child.dispose()
+  await parent.dispose()
+  await ctx.fiber.dispose()
+})
+
+test('applyRoleComposition：role 无模型时 buildPersona 收到子 Agent 继承的 options', async () => {
+  const { ctx, parent, child, scope } = await setup('role:general: 执行', ['read', 'write'])
+  const role = { id: 'general', name: 'General', tools: { allow: ['read'] } } as AgentRecord
+  const buildPersona = vi.fn(() => 'PERSONA')
+  applyRoleComposition(fakeAgent(child.ctx, 'role:general: 执行', { provider: 'anthropic', model: 'claude-sonnet-5' }), {
+    getRole: () => role,
+    buildPersona,
+    warn: () => {},
+  })
+  expect(buildPersona).toHaveBeenCalledWith(role, { provider: 'anthropic', model: 'claude-sonnet-5' })
+  expect(listVisibleToolNames(ctx, scope)).toEqual(['read'])
+  await child.dispose()
+  await parent.dispose()
+  await ctx.fiber.dispose()
+})
+
+test('applyRoleComposition：role.model 优先于子 Agent 继承的 options', async () => {
+  const { ctx, parent, child, scope } = await setup('role:general: 执行', ['read', 'write'])
+  const roleWithOverride = {
+    id: 'general',
+    name: 'General',
+    model: { provider: 'deepseek', model: 'deepseek-flash' },
+    tools: { allow: ['read'] },
+  } as AgentRecord
+  const buildPersona = vi.fn(() => 'PERSONA')
+  applyRoleComposition(fakeAgent(child.ctx, 'role:general: 执行', { provider: 'anthropic', model: 'claude-sonnet-5' }), {
+    getRole: () => roleWithOverride,
+    buildPersona,
+    warn: () => {},
+  })
+  expect(buildPersona).toHaveBeenCalledWith(roleWithOverride, { provider: 'deepseek', model: 'deepseek-flash' })
+  expect(listVisibleToolNames(ctx, scope)).toEqual(['read'])
   await child.dispose()
   await parent.dispose()
   await ctx.fiber.dispose()

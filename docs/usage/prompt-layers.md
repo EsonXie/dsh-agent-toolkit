@@ -43,7 +43,7 @@
 - `overrides`：`{层名: 新文本}`，**整体替换**指定层的文本（合法目标 = 内置保留层 `base` + 存储层名 persona）
 - `append`：追加文本，渲染进 `model-notes` 层
 
-规则匹配条件三选一或组合：`provider`（精确）、`model`（精确）、`modelPattern`（glob，支持 `*` / `?`）。打分仲裁：`model` 精确 = 4 分，`modelPattern` = 2 分，`provider` = 1 分，组合累加，**取最高分**；同分取配置中靠后的规则；都不命中则用层默认文本。
+规则匹配条件三选一或组合：`provider`（精确）、`model`（精确）、`modelPattern`（glob，支持 `*` / `?`）。打分仲裁：`model` 精确 = 4 分，`modelPattern` = 2 分，`provider` = 1 分，组合累加，**取最高分**；同分取配置中**靠前**的规则；都不命中则用层默认文本。
 
 示例：
 
@@ -57,18 +57,20 @@ rules:
 
 ## 内置默认规则
 
-默认 15 条规则覆盖主流模型家族（全部只换模型层 `base`，除非注明追加）：
+默认 16 条规则覆盖主流模型家族（全部只换模型层 `base`，除非注明追加）；不再有 BEAST 档位：
 
 | 匹配 | 生效文本 |
 |---|---|
 | `claude*` | Anthropic 系提示文本 |
 | `gemini-*` | Gemini 系提示文本 |
-| `gpt-4*` / `o1*` / `o3*` | GPT 高能力档提示文本 |
+| `gpt-4*` / `o1*` / `o3*` / `o4*` | GPT 提示文本（`GPT_TEXT`） |
 | `gpt*codex*` | Codex 系提示文本 |
-| `gpt*` | GPT 系提示文本 |
-| `kimi*` / `k2*` / `k3*` / provider 为 `moonshotai`、`moonshotai-cn`、`kimi-for-coding` | Kimi 系提示文本 |
+| `gpt*` | GPT 提示文本（`GPT_TEXT`） |
+| `kimi*` / `k2*` / `k3*` / provider 为 `moonshotai`、`moonshotai-cn`、`kimi-coding` | Kimi 系提示文本 |
 | `deepseek*` | **仅追加** DeepSeek 补充说明 |
 | `glm-*` | **仅追加** GLM 补充说明 |
+
+DeepSeek/GLM 的 append 只描述模型可见行为（如工具调用遵循 OpenAI function-calling/JSON schema）；reasoning/phase 的持久化由宿主负责，不通过提示词要求模型回传。
 
 自定义 `layers` / `rules` 会**整体替换**默认值（不是合并），想保留默认行为需把默认内容一并写入。`layers` 若已由 UI 管理，cordis.yml 的 `layers` 仅作种子/重置默认值，不再动态生效。`layers` / `rules` 字段完整说明见 [config-reference.md](config-reference.md)。
 
@@ -76,8 +78,8 @@ rules:
 
 - **首条消息钉住**：每个会话首次组装系统提示词时确定 provider/model，会话中途切换模型**不会**改写已发出的系统提示词；开新会话/clear 后按新模型重新解析
 - **运行时模型优先**：web 会话的运行时模型选择优先于创建期配置
-- **子 Agent 隔离**：委派子 Agent 组装时全局 persona 层不泄漏给子 Agent（子的 persona 由委派装配的角色 persona 提供）；模型层文本按子 Agent 的生效模型各自命中（契约段 + 模型层 + 角色 persona + 规则 append），`model-notes` 主子共用
-- **角色 persona**：Agent 注册表角色的 persona 是角色自己的人设层（见 [agents.md](agents.md)）；bot 会话中用 scoped 同名段 `prompt-stack:persona` 覆盖（shadow）全局 persona 层，委派会话中角色 persona 拼进子 Agent persona
+- **子 Agent 隔离**：委派子 Agent 组装时全局 persona 层不泄漏给子 Agent（子的 persona 由委派装配的角色 persona 提供）；子 Agent 模型按 `role.model ?? 子 Agent options` 解析，模型层文本按该模型命中（契约段 + 模型层 + 角色 persona，角色 persona 不含 append）；规则 `append` 唯一由 `prompt-stack:model-notes` 段渲染，主子共用
+- **角色 persona**：Agent 注册表角色的 persona 是角色自己的人设层（见 [agents.md](agents.md)）；bot 会话中角色 persona 使用独立段 `dsh-agent-toolkit:agent:persona`（不再是 `prompt-stack:persona` shadow 全局 persona 层），委派会话中角色 persona 拼进子 Agent persona
 
 ## 相关 HTTP API
 

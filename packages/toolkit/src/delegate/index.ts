@@ -113,5 +113,5 @@ export function setupDelegate(ctx: Context, config: DelegateConfig, registry: Ag
     ),
   })
   // 角色组合：子级继承父 preset，再在 agent/created 时叠加角色 persona 与工具白名单。
-  setupRoleComposition(ctx, registry, (role) => buildAgentPersona({ rules: config.rules }, role, role.model))
+  setupRoleComposition(ctx, registry, (role, model) => buildAgentPersona({ rules: config.rules }, role, model))
 }

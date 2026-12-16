@@ -31,7 +31,7 @@ export function delegatedRoleId(events: readonly { readonly type: string; readon
 
 export interface RoleCompositionDeps {
   readonly getRole: (id: string) => AgentRecord | undefined
-  readonly buildPersona: (role: AgentRecord) => string
+  readonly buildPersona: (role: AgentRecord, model: { provider?: string; model?: string }) => string
   readonly warn: (message: string) => void
 }
 
@@ -55,7 +55,7 @@ export function applyRoleComposition(agent: Agent, deps: RoleCompositionDeps): v
   roleCtx.effect(() => roleCtx.systemPrompt.section({
     name: 'deployment:persona-prefix',
     order: roleCtx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
-    text: deps.buildPersona(role),
+    text: deps.buildPersona(role, role.model ?? agent.options),
   }), 'dsh-agent-toolkit: role persona')
   if (role.tools === undefined) return
   const visible = new Set(listVisibleToolNames(roleCtx, agentScopeOf(roleCtx, agent)))
@@ -74,7 +74,7 @@ export function applyRoleComposition(agent: Agent, deps: RoleCompositionDeps): v
 export function setupRoleComposition(
   ctx: Context,
   registry: AgentRegistry,
-  buildPersona: (role: AgentRecord) => string,
+  buildPersona: (role: AgentRecord, model: { provider?: string; model?: string }) => string,
 ): void {
   ctx.on('agent/created', ({ agent }) => {
     try {

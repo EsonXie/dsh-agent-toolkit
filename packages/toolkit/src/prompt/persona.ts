@@ -15,7 +15,7 @@ const SECTION_B = `能力使用守则：
 
 /**
  * 子 Agent 提示词 = 契约段 A/B + 模型层文本（命中规则 overrides.base 整份替换内置
- * BASE_TEXT）+ 角色 persona（非空时，排在模型层之后）+ 命中规则的 append（model-notes）。
+ * BASE_TEXT）+ 角色 persona（非空时，排在模型层之后）；append 由 model-notes 单独渲染。
  * 全局 persona 层是主 Agent 的人设，不进入子 Agent（子的角色由 role.persona 顶替）。
  */
 export function buildAgentPersona(
@@ -26,6 +26,5 @@ export function buildAgentPersona(
   const rule = selectRule(config.rules, model?.provider, model?.model)
   const texts = [rule?.overrides?.base ?? BASE_TEXT]
   if (role.persona !== undefined && role.persona.trim().length > 0) texts.push(role.persona)
-  if (rule?.append !== undefined) texts.push(rule.append)
   return [SECTION_A(role.name), SECTION_B, ...texts].join('\n\n')
 }

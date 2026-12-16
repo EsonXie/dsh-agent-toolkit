@@ -10,7 +10,7 @@
 
 0.2.1 的显式 `agentPreset` 是**完整组合**，不会继承父 Agent 的 preset；把角色白名单做成角色 preset 只会得到一个没有工具插件的空组合。因此 `team_delegate` 请求**不设置 `agentPreset`**，子 Agent 通过 `composeFrom` 继承父 Agent 的完整 preset（fs/shell 等工具随父面可见），随后由 `setupRoleComposition`（`delegate/role-composition.ts`）在 `agent/created` 监听器中按 descriptor label（`role:<id>: ...`）在**子 Agent scope** 叠加：
 
-- **persona**：注册 `deployment:persona-prefix` 段（遮蔽父 preset 的同名段），order 取 `DEPLOYMENT_PERSONA_PREFIX`；prefix 中的 `{{…}}` 由宿主 systemPrompt 严格插值，persona 文案禁止字面量双花括号。
+- **persona**：注册 `deployment:persona-prefix` 段（遮蔽父 preset 的同名段），order 取 `DEPLOYMENT_PERSONA_PREFIX`；prefix 中的 `{{…}}` 由宿主 systemPrompt 严格插值，persona 文案禁止字面量双花括号。角色 persona 不含规则 append；委派子 Agent persona 的模型层按 `role.model ?? 子 Agent options` 解析出的模型命中规则，规则 `append` 的唯一渲染来源是 `prompt-stack:model-notes` 段（按子 Agent 生效模型命中；DeepSeek/GLM append 只描述模型可见行为，reasoning/phase 持久化由宿主负责）。
 - **工具白名单**：`tools.restrict({ allow })`。restrict 过滤继承面（父 preset + global），own 层不受影响；白名单先与子会话当前可见面求交：共享助手 `listVisibleToolNames` 在旧宿主走 `tools.schemas(scope)`，在 0.3.0 走 `tools.getAll(scope)` 并读取 `tool.name`；scope 优先使用插件侧 `scopeOf(agentCtx)` 读到的宿主 tag，链接开发时若插件与宿主 `@deepseek-ai/dsh-scope` 实例不同导致读不到 tag，则回退到 Agent 身份（已验证 0.2.1/0.3.0 宿主以 Agent 为 scope key，不按宿主版本分支），未知名与 `run_code`（保留传输名）warn-drop；求交为空仍应用 `allow: []`（fail-closed，成员无工具）。`role.tools` 省略 = 不限制。
 
 `agent/created` 是串行 await 的创建期通知，首条 prompt 在其后入队；冷恢复同样经过该监听器。`agentPresets` 不再是委派硬依赖。

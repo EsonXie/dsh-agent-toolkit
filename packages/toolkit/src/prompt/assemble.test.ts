@@ -7,6 +7,7 @@ import type { Scope } from '@deepseek-ai/dsh-scope'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { mountToolkitTestHost } from '../test-support/host-composition.ts'
 import { setupPrompt, type LayerView } from './index.ts'
+import { buildAgentPersona } from './persona.ts'
 import { BASE_TEXT } from './defaults.ts'
 import type { Config as ConfigT } from './types.ts'
 
@@ -103,13 +104,24 @@ describe('prompt 组装（模型层 + persona 普通段）', () => {
     expect(() => setupPrompt(ctx, { source: fakeSource([]), rules: [] })).toThrow(/at least one layer/)
   })
 
-  test('子 Agent（origin=subagent）：模型层与 persona 渲染空串，model-notes 按子的模型照常命中', async () => {
+  test('子 Agent（origin=subagent）：模型层与 persona 渲染空串，model-notes 按子的模型照常命中且 append 只出现一次', async () => {
     const ctx = await boot()
+    const scope = await mintScope(ctx, 'agent')
+    scope.ctx.systemPrompt.section({
+      name: 'deployment:persona-prefix',
+      order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_PREFIX'),
+      text: buildAgentPersona(
+        { rules: [{ match: { provider: 'deepseek', model: 'deepseek-v4' }, overrides: { base: 'V4-BASE' }, append: 'V4-NOTES' }] },
+        { name: 'general' },
+        { provider: 'deepseek', model: 'deepseek-v4' },
+      ),
+    })
     const childContext = {
       agent: {
         options: { provider: 'deepseek', model: 'deepseek-v4' },
         session: { header: { origin: 'subagent' } },
       } as unknown as Agent,
+      scope: scopeOf(scope.ctx)!,
     }
     const assembly = await ctx.systemPrompt.assemble(childContext)
     const texts = sectionTexts(assembly.sections)
@@ -118,6 +130,7 @@ describe('prompt 组装（模型层 + persona 普通段）', () => {
     expect(texts['prompt-stack:model-notes']).toBe('V4-NOTES')
     expect(renderPrompt(assembly)).not.toContain(BASE_TEXT.slice(0, 40))
     expect(renderPrompt(assembly)).toContain('V4-NOTES')
+    expect(renderPrompt(assembly).match(/V4-NOTES/g)).toHaveLength(1)
   })
 })
 

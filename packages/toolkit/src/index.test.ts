@@ -155,6 +155,7 @@ describe('Config 默认值', () => {
     const config = Config({})
     expect(config.modules).toEqual({ feishu: true, usage: true })
     expect(config.layers).toEqual(DEFAULT_LAYERS)
+    expect(config.rules).toHaveLength(16)
     expect(config.rules).toEqual(DEFAULT_RULES)
     expect(config.timezone).toBe('Asia/Shanghai')
     expect(config.provider).toBe('spawn')

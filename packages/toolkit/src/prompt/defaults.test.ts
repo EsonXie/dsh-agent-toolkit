@@ -1,20 +1,19 @@
 import { describe, expect, test } from 'vitest'
-import { DEFAULT_LAYERS, DEFAULT_RULES } from './defaults.ts'
+import {
+  ANTHROPIC_TEXT,
+  CODEX_TEXT,
+  DEEPSEEK_APPEND,
+  DEFAULT_LAYERS,
+  DEFAULT_RULES,
+  GEMINI_TEXT,
+  GLM_APPEND,
+  GPT_TEXT,
+  KIMI_TEXT,
+} from './defaults.ts'
 import { selectRule } from './match.ts'
 
 /** 所有默认文本中禁止出现的 opencode 专有标记（大小写不敏感者另行小写化比较）。 */
 const FORBIDDEN = ['opencode', '/bug', '/help', 'ctrl+p', 'todowrite', 'apply_patch', 'webfetch', 'opencode.ai', 'anomalyco']
-
-/** 每条规则文本（overrides 与 append）的必含标记。 */
-const REQUIRED_MARKERS: Array<{ ruleIndex: number; markers: string[] }> = [
-  { ruleIndex: 0, markers: ['Professional objectivity'] },        // claude → anthropic
-  { ruleIndex: 1, markers: ['Core Mandates'] },                   // gemini
-  { ruleIndex: 2, markers: ['Workflow', 'root cause'] },          // gpt-4* → beast
-  { ruleIndex: 5, markers: ['Editing constraints'] },             // gpt*codex* → codex
-  { ruleIndex: 6, markers: ['Autonomy and persistence'] },        // gpt* → gpt
-  { ruleIndex: 7, markers: ['same language as the user'] },       // kimi* → kimi
-  { ruleIndex: 14, markers: ['reasoning_content'] },              // glm-* append
-]
 
 function allTexts(): string[] {
   const texts = DEFAULT_LAYERS.map(layer => layer.text)
@@ -30,16 +29,16 @@ describe('DEFAULT_LAYERS / DEFAULT_RULES 结构', () => {
     expect(DEFAULT_LAYERS).toEqual([{ name: 'persona', order: 10, text: '' }])
   })
 
-  test('15 条默认规则；deepseek/glm 仅 append 无 overrides', () => {
-    expect(DEFAULT_RULES).toHaveLength(15)
-    const deepseek = DEFAULT_RULES[13]
-    const glm = DEFAULT_RULES[14]
-    expect(deepseek.match).toEqual({ modelPattern: 'deepseek*' })
-    expect(deepseek.overrides).toBeUndefined()
-    expect(deepseek.append).toBeDefined()
-    expect(glm.match).toEqual({ modelPattern: 'glm-*' })
-    expect(glm.overrides).toBeUndefined()
-    expect(glm.append).toBeDefined()
+  test('16 条默认规则；deepseek/glm 仅 append 无 overrides', () => {
+    expect(DEFAULT_RULES).toHaveLength(16)
+    const deepseek = DEFAULT_RULES.find(rule => rule.match.modelPattern === 'deepseek*')
+    const glm = DEFAULT_RULES.find(rule => rule.match.modelPattern === 'glm-*')
+    expect(deepseek?.match).toEqual({ modelPattern: 'deepseek*' })
+    expect(deepseek?.overrides).toBeUndefined()
+    expect(deepseek?.append).toBe(DEEPSEEK_APPEND)
+    expect(glm?.match).toEqual({ modelPattern: 'glm-*' })
+    expect(glm?.overrides).toBeUndefined()
+    expect(glm?.append).toBe(GLM_APPEND)
   })
 })
 
@@ -53,36 +52,57 @@ describe('默认文本卫生', () => {
     }
   })
 
-  test('各模型族文本含必含标记', () => {
-    for (const { ruleIndex, markers } of REQUIRED_MARKERS) {
-      const rule = DEFAULT_RULES[ruleIndex]
-      const text = rule.overrides?.base ?? rule.append ?? ''
-      for (const marker of markers) {
-        expect(text, `rules[${ruleIndex}] 应包含 "${marker}"`).toContain(marker)
-      }
-    }
+  test('各模型族常量保留标志性段落', () => {
+    expect(ANTHROPIC_TEXT).toContain('Professional objectivity')
+    expect(GEMINI_TEXT).toContain('Core Mandates')
+    expect(GPT_TEXT).toContain('Autonomy and persistence')
+    expect(CODEX_TEXT).toContain('Editing constraints')
+    expect(KIMI_TEXT).toContain('same language as the user')
+  })
+})
+
+describe('默认文本契约', () => {
+  test('Anthropic/Kimi 的 <system-reminder> 不升级为权威指令', () => {
+    expect(ANTHROPIC_TEXT).not.toContain('authoritative')
+    expect(KIMI_TEXT).not.toContain('authoritative')
+  })
+
+  test('Kimi 委派段收紧，不确定时自己处理', () => {
+    expect(KIMI_TEXT).toContain('If unsure whether to delegate, do it yourself.')
+  })
+
+  test('DeepSeek 思考说明通用且不再点名具体模型', () => {
+    expect(DEEPSEEK_APPEND).toContain('Thinking-enabled DeepSeek models')
+    expect(DEEPSEEK_APPEND).not.toContain('deepseek-reasoner')
+  })
+
+  test('默认文本不含宿主协议字段与隐测试表述', () => {
+    const joined = allTexts().join('\n')
+    expect(joined).not.toContain('reasoning_content')
+    expect(joined).not.toContain('hidden tests')
   })
 })
 
 describe('默认规则的选择行为', () => {
   test('claude/gemini/deepseek/glm/kimi 路由', () => {
-    expect(selectRule(DEFAULT_RULES, 'anthropic', 'claude-sonnet-4')?.overrides?.base).toContain('Professional objectivity')
-    expect(selectRule(DEFAULT_RULES, 'google', 'gemini-2.5-pro')?.overrides?.base).toContain('Core Mandates')
-    expect(selectRule(DEFAULT_RULES, 'deepseek', 'deepseek-v4')?.append).toBeDefined()
-    expect(selectRule(DEFAULT_RULES, 'zhipu', 'glm-4.6')?.append).toContain('reasoning_content')
-    expect(selectRule(DEFAULT_RULES, 'moonshotai', 'k2')?.overrides?.base).toContain('same language as the user')
-    expect(selectRule(DEFAULT_RULES, 'kimi-for-coding', 'k3-256k')?.overrides?.base).toContain('same language as the user')
-    // kimi 官方模型 id（k2/k3-256k 等）+ 自定义 provider 名也能命中 kimi 族
-    expect(selectRule(DEFAULT_RULES, 'kimi-coding', 'k3-256k')?.overrides?.base).toContain('same language as the user')
-    expect(selectRule(DEFAULT_RULES, 'custom-provider', 'k2')?.overrides?.base).toContain('same language as the user')
+    expect(selectRule(DEFAULT_RULES, 'anthropic', 'claude-sonnet-4')?.overrides?.base).toBe(ANTHROPIC_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'google', 'gemini-2.5-pro')?.overrides?.base).toBe(GEMINI_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'deepseek', 'deepseek-v4')?.append).toBe(DEEPSEEK_APPEND)
+    expect(selectRule(DEFAULT_RULES, 'zhipu', 'glm-4.6')?.append).toBe(GLM_APPEND)
+    expect(selectRule(DEFAULT_RULES, 'moonshotai', 'k2')?.overrides?.base).toBe(KIMI_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'kimi-coding', 'k3-256k')?.overrides?.base).toBe(KIMI_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'custom-provider', 'k2')?.overrides?.base).toBe(KIMI_TEXT)
+    // Kimi Coding 的 provider 名下可挂任意模型名，也走 kimi 族文本。
+    expect(selectRule(DEFAULT_RULES, 'kimi-coding', 'custom-model')?.overrides?.base).toBe(KIMI_TEXT)
   })
 
-  test('gpt-4o 同分取配置序靠前者（beast 而非 gpt）', () => {
-    expect(selectRule(DEFAULT_RULES, 'openai', 'gpt-4o')?.overrides?.base).toContain('Workflow')
-  })
-
-  test('gpt-5-codex 命中 codex 规则', () => {
-    expect(selectRule(DEFAULT_RULES, 'openai', 'gpt-5-codex')?.overrides?.base).toContain('Editing constraints')
+  test('gpt-4*/o1*/o3*/o4* 走 GPT_TEXT，codex 单独命中', () => {
+    expect(selectRule(DEFAULT_RULES, 'openai', 'gpt-4o')?.overrides?.base).toBe(GPT_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'openai', 'o1-preview')?.overrides?.base).toBe(GPT_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'openai', 'o3-mini')?.overrides?.base).toBe(GPT_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'openai', 'o4-mini')?.overrides?.base).toBe(GPT_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'openai', 'gpt-5-codex')?.overrides?.base).toBe(CODEX_TEXT)
+    expect(selectRule(DEFAULT_RULES, 'openai', 'gpt-5')?.overrides?.base).toBe(GPT_TEXT)
   })
 
   test('未知模型无命中', () => {

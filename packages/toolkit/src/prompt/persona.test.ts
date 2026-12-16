@@ -27,10 +27,11 @@ describe('buildAgentPersona', () => {
     expect(buildAgentPersona({ rules: [] }, { name: 'general', persona: '   \n\t ' })).toBe(empty)
   })
 
-  test('命中规则：overrides.base 整份替换模型层、append 成为末段', () => {
+  test('命中规则：overrides.base 整份替换模型层、规则 append 不进入角色 persona', () => {
     const rules: Rule[] = [{ match: { model: 'deepseek-v4' }, overrides: { base: 'V4-BASE' }, append: 'V4-NOTES' }]
     const persona = buildAgentPersona({ rules }, { name: 'general', persona: 'R' }, { provider: 'deepseek', model: 'deepseek-v4' })
-    expect(persona).toBe(`${SECTION_A('general')}\n\n${SECTION_B}\n\nV4-BASE\n\nR\n\nV4-NOTES`)
+    expect(persona).toBe(`${SECTION_A('general')}\n\n${SECTION_B}\n\nV4-BASE\n\nR`)
+    expect(persona).not.toContain('V4-NOTES')
   })
 
   test('契约段中角色名正确代入', () => {
