@@ -70,4 +70,6 @@ powershell -File scripts/publish.ps1 -Package <name>
 
 ## License
 
-MIT（见 [packages/toolkit/LICENSE](packages/toolkit/README.md)）
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+MITNC-1.0（MIT + NO CLAUDE，source-available，非 OSI 开源；见 [LICENSE](LICENSE)）

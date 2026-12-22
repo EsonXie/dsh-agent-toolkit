@@ -48,4 +48,4 @@ dsh plugin --profile <profile 名> add @dsh-agent-toolkit/token-usage
 
 ## License
 
-MIT
+MITNC-1.0（MIT + NO CLAUDE；见 [LICENSE](LICENSE)）

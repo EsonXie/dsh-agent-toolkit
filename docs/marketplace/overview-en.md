@@ -52,4 +52,4 @@ dsh plugin --profile <profile name> add @dsh-agent-toolkit/token-usage
 - npm (standalone usage): <https://www.npmjs.com/package/@dsh-agent-toolkit/token-usage>
 - User manual: <https://github.com/EsonXie/dsh-agent-toolkit/tree/master/docs/usage>
 
-License: MIT
+License: MITNC-1.0 (MIT + NO CLAUDE)

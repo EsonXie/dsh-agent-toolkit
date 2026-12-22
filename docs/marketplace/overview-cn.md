@@ -52,4 +52,4 @@ dsh plugin --profile <profile 名> add @dsh-agent-toolkit/token-usage
 - npm（用量独立包）：<https://www.npmjs.com/package/@dsh-agent-toolkit/token-usage>
 - 使用手册：<https://github.com/EsonXie/dsh-agent-toolkit/tree/master/docs/usage>
 
-License：MIT
+License：MITNC-1.0（MIT + NO CLAUDE）
