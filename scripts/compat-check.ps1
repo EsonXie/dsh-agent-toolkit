@@ -382,7 +382,7 @@ try {
   }
   $satisfiesText = ([string]($satisfiesOutput -join '')).Trim()
   if ($satisfiesText -ne 'SATISFIED') {
-    throw "Node $nodeVersionText 不满足宿主 engines.node（$NodeRange）。请切换到满足该范围的 Node（0.3.0 宿主要求 24.22.3）后重跑；不得降级、改宿主 engines 或用其他 Node/宿主绕过。"
+    throw "Node $nodeVersionText 不满足宿主 engines.node（$NodeRange）。请切换到满足该范围的 Node（见上方输出的宿主 engines.node）后重跑；不得降级、改宿主 engines 或用其他 Node/宿主绕过。"
   }
   Write-Host "Node 版本：$nodeVersionText（满足宿主 engines.node）"
 

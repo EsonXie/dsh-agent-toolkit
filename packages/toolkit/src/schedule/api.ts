@@ -7,7 +7,7 @@ import { CronScheduleSchema, CronTargetSchema } from './store.ts'
 
 export interface CronApiDeps {
   service: CronService
-  /** 候选 cwd 列表（workspaceRegistry.list() 的 path 集；服务缺席时调用方给空数组）。 */
+  /** 可选 cwd 列表：工作区主目录（旧 path 或 environments.mainDirectory），registry 缺席时为空数组。 */
   listProjects(): string[]
   runHistoryLimit: number
 }

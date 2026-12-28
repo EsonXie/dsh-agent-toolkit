@@ -43,6 +43,26 @@ export interface ScheduleDeps {
 /** tick 间隔固定 30s（spec §8：不进 Config——YAGNI）。 */
 const TICK_MS = 30_000
 
+export interface WorkspaceRegistryLike {
+  create(path: string): Promise<{ attachSession(sessionId: SessionId): Promise<void> }>
+  list(): { path?: string; defaultEnvironmentId?: string }[]
+  environments?: { mainDirectory(id: string): string }
+}
+
+export function listWorkspaceProjects(registry: Pick<WorkspaceRegistryLike, 'list' | 'environments'> | undefined): string[] {
+  if (registry === undefined) return []
+  const projects: string[] = []
+  for (const w of registry.list()) {
+    if (typeof w.path === 'string' && w.path.length > 0) {
+      projects.push(w.path)
+    } else if (w.defaultEnvironmentId !== undefined && registry.environments !== undefined) {
+      const dir = registry.environments.mainDirectory(w.defaultEnvironmentId)
+      if (typeof dir === 'string' && dir.length > 0) projects.push(dir)
+    }
+  }
+  return projects
+}
+
 export function setupSchedule(ctx: Context, config: ScheduleModuleConfig, deps: ScheduleDeps): void {
   const warn = (m: string): void => ctx.logger.warn(m)
   // 与 setupBots 同款 joiner 栈：preset 优先（委派子会话 composeFrom 认父）+ toolsScope 回退。
@@ -57,10 +77,6 @@ export function setupSchedule(ctx: Context, config: ScheduleModuleConfig, deps: 
   const agentsPort = createAgentsPort(ctx, joiner, deps.cronExcludedSessions, applyPreset)
 
   // workspaceRegistry 可选服务，惰性解析（attachments 教训：apply 期一次性捕获会吃到未注册的 undefined）。
-  interface WorkspaceRegistryLike {
-    create(path: string): Promise<{ attachSession(sessionId: SessionId): Promise<void> }>
-    list(): { path: string }[]
-  }
   const workspaceRegistryOf = (): WorkspaceRegistryLike | undefined =>
     ctx.get('workspaceRegistry', false) as WorkspaceRegistryLike | undefined
   const workspacePort: WorkspacePort = {
@@ -120,7 +136,7 @@ export function setupSchedule(ctx: Context, config: ScheduleModuleConfig, deps: 
             await started
             await createCronApiHandler({
               service,
-              listProjects: () => workspaceRegistryOf()?.list().map((w) => w.path) ?? [],
+              listProjects: () => listWorkspaceProjects(workspaceRegistryOf()),
               runHistoryLimit: config.runHistoryLimit,
             })(req, res)
           } catch (error) {
